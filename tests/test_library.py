@@ -15,6 +15,20 @@ sys.modules["powerbackdrop"] = package
 from powerbackdrop.library import scan_library, safe_image, jpeg_wallpaper, valid_device_id, valid_token, token_matches
 
 
+from powerbackdrop.launcher import refresh_command, POWERLAUNCHER, ARC
+
+
+class LauncherTests(unittest.TestCase):
+    def test_fixed_refresh_commands(self):
+        self.assertEqual(refresh_command("powerlauncher"), POWERLAUNCHER)
+        self.assertEqual(refresh_command("arc"), ARC)
+        self.assertIn(POWERLAUNCHER, refresh_command("auto"))
+        self.assertIn(ARC, refresh_command("auto"))
+        self.assertIn("pm path com.power.powerlauncher", refresh_command("auto"))
+        with self.assertRaises(ValueError):
+            refresh_command("not-a-launcher")
+
+
 class LibraryTests(unittest.TestCase):
     def test_scan_and_conversion(self):
         with tempfile.TemporaryDirectory() as tmp:

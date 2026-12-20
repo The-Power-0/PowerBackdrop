@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Add a TV",
-        "description": "Copy the device ID and token to your PowerBackdrop Android plugin. The ADB entity is optional and experimental; stock Arc Launcher 1.3.0 does not support external refresh yet.",
+        "description": "Copy the device ID and token to your PowerBackdrop Android plugin. The optional ADB entity enables immediate refresh with compatible PowerLauncher builds. Stock Arc Launcher 1.3.0 does not support external refresh.",
         "data": {"name":"TV name","device_id":"Device ID (lowercase)","token":"Device access token","resolution":"Maximum image resolution","adb_entity":"Optional Android Debug Bridge media_player entity"}
       }
     },

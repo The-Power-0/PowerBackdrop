@@ -12,14 +12,14 @@
 - Efficient JPEG output capped to 1080p or 4K; supports JPEG, PNG and WebP originals.
 - Device-specific authentication; no HA long-lived access token on the TV.
 - Plugin caches the last successful image and operates only when Arc requests it.
-- Optional experimental ADB refresh action, for an upstream Arc version that supports it.
+- Development support for protected PowerLauncher ADB refresh; the stock Arc refresh command remains experimental.
 
 ## Install in HACS / Marketplace
 
 Add this repository as an **Integration** custom repository:
 `https://github.com/The-Power-0/PowerBackdrop`
 
-Install PowerBackdrop, restart Home Assistant, then go to **Settings → Devices & services → Add integration → PowerBackdrop**. Repeat for each TV. Save the generated device ID and token during setup; each device has its own token. Choose the maximum display resolution. The optional ADB media_player entity is only needed for future external refresh support.
+Install PowerBackdrop, restart Home Assistant, then go to **Settings → Devices & services → Add integration → PowerBackdrop**. Repeat for each TV. Save the generated device ID and token during setup; each device has its own token. Choose the maximum display resolution. The optional ADB media_player entity is needed for on-demand launcher refresh.
 
 If using a version of HA or HACS with prerelease filtering, enable beta/prerelease releases. Manual installation: copy `custom_components/powerbackdrop` to your HA configuration's `custom_components/` folder and restart.
 
@@ -59,7 +59,7 @@ action: powerbackdrop.refresh_library
 data: {}
 ```
 
-**Experimental only**: after Arc supports the upstream refresh API and the relevant Android Debug Bridge media player is configured, trigger a refresh:
+**Development PowerLauncher support** (requires a compatible PowerLauncher and companion plugin build, and a configured Android Debug Bridge media player; the released beta predates this). Trigger a refresh:
 
 ```yaml
 action: powerbackdrop.refresh_provider
@@ -68,7 +68,7 @@ data:
     - living_room
 ```
 
-The refresh action does not confirm the wallpaper is visible. Stock Arc 1.3.0 polls approximately every 30 minutes; the proposed on-demand command is tracked in [Arc Launcher issue #139](https://github.com/meddouribadis/arclauncher/issues/139). Changing a selection in HA does not itself launch Arc or interrupt playback.
+The refresh action does not confirm the wallpaper is visible. Auto targets PowerLauncher if installed and otherwise sends the proposed Arc command. To apply and request a refresh in one action, set `refresh: true` in `powerbackdrop.apply_wallpaper`; optionally set `launcher: powerlauncher` or `launcher: arc` explicitly. A refresh failure does not roll back a successfully saved wallpaper selection. Stock Arc 1.3.0 polls approximately every 30 minutes; the proposed on-demand command is tracked in [Arc Launcher issue #139](https://github.com/meddouribadis/arclauncher/issues/139). Changing a selection in HA does not itself launch Arc or interrupt playback.
 
 ## Protocol v1
 

@@ -1,6 +1,7 @@
 """Manage a shared local wallpaper library and per-TV selections."""
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from pathlib import Path
 import logging
@@ -19,6 +20,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from .const import (API_PATH, CONF_ADB_ENTITY, CONF_DEVICE_ID, CONF_RESOLUTION, CONF_TOKEN,
                     CONF_WALLPAPER, DOMAIN, HEADER_TOKEN, NONE)
 from .library import jpeg_wallpaper, scan_library, token_matches
+from .launcher import LAUNCHERS, refresh_command
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SELECT, Platform.BUTTON]
@@ -88,6 +90,26 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     async def refresh_library(_call: ServiceCall) -> None:
         await runtime.scan()
 
+    def adb_targets(entries: list[ConfigEntry]) -> list[str]:
+        if not hass.services.has_service("androidtv", "adb_command"):
+            raise HomeAssistantError("Android Debug Bridge integration is not loaded")
+        entities = []
+        for entry in entries:
+            adb = entry.data.get(CONF_ADB_ENTITY)
+            if not adb:
+                raise HomeAssistantError(f"No ADB entity configured for {entry.title}")
+            if adb not in entities:
+                entities.append(adb)
+        return entities
+
+    async def request_refresh(entities: list[str], launcher: str) -> None:
+        command = refresh_command(launcher)
+        await asyncio.gather(*(
+            hass.services.async_call("androidtv", "adb_command",
+                {"entity_id": adb, "command": command}, blocking=True)
+            for adb in entities
+        ))
+
     async def apply_wallpaper(call: ServiceCall) -> None:
         targets = call.data.get("device_ids", [])
         entries = [runtime.entries[device] for device in targets if device in runtime.entries] if targets else list(runtime.entries.values())
@@ -95,6 +117,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
             raise HomeAssistantError("Unknown device ID")
         if not entries:
             raise HomeAssistantError("No PowerBackdrop devices configured")
+        entities = adb_targets(entries) if call.data.get("refresh", False) else []
         filename = call.data["wallpaper"]
         # Validate all targets before changing any device.
         if filename != NONE:
@@ -106,29 +129,29 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         for entry in entries:
             hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_WALLPAPER: filename})
         async_dispatcher_send(hass, REFRESH_SIGNAL)
+        if entities:
+            await request_refresh(entities, call.data.get("launcher", "auto"))
 
     async def refresh_provider(call: ServiceCall) -> None:
-        targets = call.data.get("device_ids", [])
-        if not targets:
-            targets = list(runtime.entries)
+        targets = call.data.get("device_ids", []) or list(runtime.entries)
+        entries = []
         for device in targets:
             entry = runtime.entries.get(device)
             if entry is None:
                 raise HomeAssistantError(f"Unknown device: {device}")
-            adb = entry.data.get(CONF_ADB_ENTITY)
-            if not adb:
-                raise HomeAssistantError(f"No ADB entity configured for {entry.title}")
-            if not hass.services.has_service("androidtv", "adb_command"):
-                raise HomeAssistantError("Android Debug Bridge integration is not loaded")
-            await hass.services.async_call("androidtv", "adb_command",
-                {"entity_id": adb, "command": "am broadcast -a com.omeda.arc.REFRESH_WALLPAPER -p com.omeda.arc"},
-                blocking=True)
+            entries.append(entry)
+        if not entries:
+            raise HomeAssistantError("No PowerBackdrop devices configured")
+        await request_refresh(adb_targets(entries), call.data.get("launcher", "auto"))
 
     targets = vol.Schema({vol.Optional("device_ids", default=[]): vol.All(cv.ensure_list, [cv.string])})
+    launcher_option = {vol.Optional("launcher", default="auto"): vol.In(LAUNCHERS)}
     hass.services.async_register(DOMAIN, "refresh_library", refresh_library, schema=vol.Schema({}))
     hass.services.async_register(DOMAIN, "apply_wallpaper", apply_wallpaper,
-        schema=targets.extend({vol.Required("wallpaper"): cv.string}))
-    hass.services.async_register(DOMAIN, "refresh_provider", refresh_provider, schema=targets)
+        schema=targets.extend({vol.Required("wallpaper"): cv.string,
+            vol.Optional("refresh", default=False): cv.boolean, **launcher_option}))
+    hass.services.async_register(DOMAIN, "refresh_provider", refresh_provider,
+        schema=targets.extend(launcher_option))
     return True
 
 

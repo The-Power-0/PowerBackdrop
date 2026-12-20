@@ -3,7 +3,7 @@ refresh_library:
   description: Rescan the local shared wallpaper folder.
 apply_wallpaper:
   name: Apply wallpaper
-  description: Set the desired wallpaper for selected TVs, or every configured TV when device IDs are omitted.
+  description: Set desired wallpaper for selected TVs, or all configured TVs. Optionally request a launcher refresh.
   fields:
     wallpaper:
       name: Filename
@@ -17,9 +17,25 @@ apply_wallpaper:
       selector:
         text:
           multiple: true
+    refresh:
+      name: Refresh immediately
+      description: Send the ADB refresh command after saving the selection. Requires configured ADB entities and a compatible launcher.
+      default: false
+      selector:
+        boolean:
+    launcher:
+      name: Launcher
+      description: Auto prefers installed PowerLauncher, otherwise uses the proposed Arc command.
+      default: auto
+      selector:
+        select:
+          options:
+            - auto
+            - powerlauncher
+            - arc
 refresh_provider:
-  name: Request Arc Launcher refresh (experimental)
-  description: Send the proposed upstream refresh command. Requires a compatible Arc Launcher version; this does not confirm rendering.
+  name: Request wallpaper provider refresh
+  description: Send a protected PowerLauncher refresh command or the proposed Arc Launcher command. Does not confirm rendering.
   fields:
     device_ids:
       name: Device IDs
@@ -27,3 +43,13 @@ refresh_provider:
       selector:
         text:
           multiple: true
+    launcher:
+      name: Launcher
+      description: Auto prefers installed PowerLauncher, otherwise uses the proposed Arc command.
+      default: auto
+      selector:
+        select:
+          options:
+            - auto
+            - powerlauncher
+            - arc
