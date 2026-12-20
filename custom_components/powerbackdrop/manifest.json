@@ -1,0 +1,13 @@
+{
+  "domain": "powerbackdrop",
+  "name": "PowerBackdrop",
+  "codeowners": ["@The-Power-0"],
+  "config_flow": true,
+  "dependencies": ["http"],
+  "documentation": "https://github.com/The-Power-0/PowerBackdrop",
+  "integration_type": "device",
+  "iot_class": "local_polling",
+  "issue_tracker": "https://github.com/The-Power-0/PowerBackdrop/issues",
+  "requirements": [],
+  "version": "0.1.0b1"
+}

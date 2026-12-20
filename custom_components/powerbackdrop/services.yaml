@@ -1,0 +1,29 @@
+refresh_library:
+  name: Refresh wallpaper library
+  description: Rescan the local shared wallpaper folder.
+apply_wallpaper:
+  name: Apply wallpaper
+  description: Set the desired wallpaper for selected TVs, or every configured TV when device IDs are omitted.
+  fields:
+    wallpaper:
+      name: Filename
+      description: Name of an image in the PowerBackdrop media folder.
+      required: true
+      selector:
+        text:
+    device_ids:
+      name: Device IDs
+      description: Leave blank for all devices.
+      selector:
+        text:
+          multiple: true
+refresh_provider:
+  name: Request Arc Launcher refresh (experimental)
+  description: Send the proposed upstream refresh command. Requires a compatible Arc Launcher version; this does not confirm rendering.
+  fields:
+    device_ids:
+      name: Device IDs
+      description: Leave blank for all devices.
+      selector:
+        text:
+          multiple: true
