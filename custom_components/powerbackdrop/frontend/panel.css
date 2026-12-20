@@ -90,3 +90,18 @@ dialog .toolbar { margin: 0; justify-content: flex-end; }
 [hidden] { display:none !important; }
 @media(max-width: 900px) { .layout { grid-template-columns: 1fr; } }
 @media(max-width:500px) { header { padding: 10px; } main { padding: 12px 10px 50px; } .card { padding: 13px; } .gallery { grid-template-columns: repeat(2,minmax(0,1fr)); } .fields { grid-template-columns:1fr; } .rules { grid-template-columns:1fr; } }
+
+/* Embedded Lovelace presentation: the dashboard handles scrolling/navigation. */
+:host([embedded]) { height: auto; overflow: visible; background: transparent; container-type: inline-size; }
+:host([embedded]) header { position: static; color: var(--primary-text-color); background: transparent; padding: 10px 12px; border: 0; }
+:host([embedded]) header button { color: var(--primary-text-color); border-color: var(--line); }
+:host([embedded]) ha-menu-button, :host([embedded]) #addDashboard { display: none !important; }
+:host([embedded]) main { padding-top: 10px; padding-bottom: 24px; }
+#status a { color: var(--primary-color, #8aa5ff); font-weight: 600; }
+@container (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+@container (max-width: 500px) { .gallery { grid-template-columns: repeat(2,minmax(0,1fr)); } .fields { grid-template-columns: 1fr; } .rules { grid-template-columns: 1fr; } }
+@media(max-width: 500px) {
+  header { flex-wrap: wrap; gap: 7px; }
+  header h1 { font-size: 18px; }
+  header button { padding: 8px 10px; font-size: 13px; }
+}

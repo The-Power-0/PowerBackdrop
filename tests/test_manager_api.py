@@ -7,7 +7,7 @@ import types
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch, AsyncMock
+from unittest.mock import patch, AsyncMock, Mock
 from aiohttp import web
 
 package = sys.modules.setdefault("powerbackdrop", types.ModuleType("powerbackdrop"))
@@ -25,15 +25,16 @@ class HAError(Exception):
 
 http = types.ModuleType("homeassistant.components.http")
 http.HomeAssistantView = View
-http.StaticPathConfig = object
+http.StaticPathConfig = lambda url_path,path,cache_headers: SimpleNamespace(url_path=url_path,path=path,cache_headers=cache_headers)
 components = types.ModuleType("homeassistant.components")
-components.panel_custom = object()
+components.panel_custom = SimpleNamespace(async_register_panel=AsyncMock())
+components.frontend = SimpleNamespace(add_extra_js_url=Mock())
 exceptions = types.ModuleType("homeassistant.exceptions")
 exceptions.HomeAssistantError = HAError
 with patch.dict(sys.modules, {"homeassistant": types.ModuleType("homeassistant"),
                              "homeassistant.components": components, "homeassistant.components.http": http,
                              "homeassistant.exceptions": exceptions}):
-    from powerbackdrop.panel import ManagerView, UploadView, ThumbnailView
+    from powerbackdrop.panel import ManagerView, UploadView, ThumbnailView, async_register_manager
 
 
 def request(user=None, body=b"", query=None):
@@ -60,6 +61,17 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
             can_refresh=lambda _:True, scan_locked=AsyncMock(), apply_locked=AsyncMock(return_value=[]),
             get_targets=lambda ids:[self.entry] if ids == ["game"] else (_ for _ in ()).throw(HAError("Unknown TV")))
         self.admin = SimpleNamespace(is_admin=True)
+
+    async def test_card_and_sidebar_share_one_versioned_module(self):
+        runtime = SimpleNamespace(hass=SimpleNamespace(http=SimpleNamespace(
+            async_register_static_paths=AsyncMock(), register_view=Mock())))
+        await async_register_manager(runtime)
+        components.frontend.add_extra_js_url.assert_called_once_with(
+            runtime.hass, "/powerbackdrop_assets/panel.js?v=0.2.1b1")
+        args = components.panel_custom.async_register_panel.await_args.kwargs
+        self.assertEqual(args["module_url"], "/powerbackdrop_assets/panel.js?v=0.2.1b1")
+        self.assertTrue(args["require_admin"])
+        self.assertEqual(runtime.hass.http.register_view.call_count, 3)
 
     async def test_all_management_endpoints_require_admin(self):
         for user in (None,SimpleNamespace(is_admin=False)):

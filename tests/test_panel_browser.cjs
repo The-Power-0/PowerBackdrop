@@ -80,6 +80,80 @@ async function main(){
     await page.waitForTimeout(100);
     const dimensions=await page.locator("powerbackdrop-panel").evaluate(e=>({width:e.clientWidth,scrollWidth:e.scrollWidth}));
     assert.ok(dimensions.scrollWidth<=dimensions.width+2,JSON.stringify(dimensions));
+    // Placement uses HA's existing dashboard WS APIs and must preserve every
+    // existing view/property. YAML and generated dashboards are not changed.
+    await page.setViewportSize({width:1380,height:900});
+    const original = {title:"TV Control Beta",theme:"test",views:[
+      {type:"sections",title:"TVs",path:"tv",sections:[{type:"grid",cards:[{type:"entities",entities:["media_player.game"]}]}]},
+      {type:"sections",title:"App Updates",path:"app-updates",sections:[{type:"grid",cards:[{type:"markdown",content:"Keep this"}]}]}
+    ]};
+    await page.evaluate(config=>{
+      window.testDashboards={
+        "tv-control-beta":structuredClone(config),
+        "generated-view":{strategy:{type:"original-states"}},
+        "collision-view":{views:[{title:"Existing",path:"powerbackdrop",cards:[{type:"markdown",content:"Keep"}]}]}
+      };
+      window.wsCalls=[];
+      document.querySelector("powerbackdrop-panel").hass={
+        user:{is_admin:true}, fetchWithAuth:(url,init)=>fetch(url,init),
+        callWS:async msg=>{
+          window.wsCalls.push(structuredClone(msg));
+          if(msg.type==="lovelace/dashboards/list") return [
+            {title:"TV Control Beta",url_path:"tv-control-beta",mode:"storage"},
+            {title:"Generated",url_path:"generated-view",mode:"storage"},
+            {title:"Collision",url_path:"collision-view",mode:"storage"},
+            {title:"YAML only",url_path:"yaml-view",mode:"yaml"}
+          ];
+          if(msg.type==="lovelace/config") return structuredClone(window.testDashboards[msg.url_path]);
+          if(msg.type==="lovelace/config/save") {window.testDashboards[msg.url_path]=structuredClone(msg.config);return;}
+          throw new Error("Unexpected WS command");
+        }
+      };
+    },original);
+    await page.getByRole("button",{name:"Add to dashboard"}).click();
+    await page.locator("#dashboardSelect").selectOption("tv-control-beta");
+    assert.equal(await page.locator("#dashboardSelect option[value='yaml-view']").count(),0);
+    await page.getByRole("button",{name:"Add tab",exact:true}).click();
+    await page.getByRole("status").filter({hasText:"PowerBackdrop tab added to TV Control Beta"}).waitFor();
+    const actual=await page.evaluate(()=>window.testDashboards["tv-control-beta"]);
+    assert.deepEqual(actual,{...original,views:[...original.views,{title:"PowerBackdrop",path:"powerbackdrop",icon:"mdi:wallpaper",type:"panel",cards:[{type:"custom:powerbackdrop-card"}]}]});
+    assert.equal(await page.getByRole("link",{name:"Open the new tab"}).getAttribute("href"),"/tv-control-beta/powerbackdrop");
+    await page.getByRole("button",{name:"Add to dashboard"}).click();
+    await page.locator("#dashboardSelect").selectOption("tv-control-beta");
+    await page.getByRole("button",{name:"Add tab",exact:true}).click();
+    await page.getByRole("status").filter({hasText:"already installed"}).waitFor();
+    assert.equal(await page.evaluate(()=>window.wsCalls.filter(c=>c.type==="lovelace/config/save").length),1);
+    for(const [id,error] of [["generated-view","generated or not yet editable"],["collision-view","different tab already uses"]]) {
+      await page.getByRole("button",{name:"Add to dashboard"}).click();
+      await page.locator("#dashboardSelect").selectOption(id);
+      await page.getByRole("button",{name:"Add tab",exact:true}).click();
+      await page.locator("#placementError").filter({hasText:error}).waitFor();
+      await page.locator("#cancelPlacement").click();
+    }
+    assert.equal(await page.evaluate(()=>window.wsCalls.filter(c=>c.type==="lovelace/config/save").length),1);
+
+    // The custom card is registered, reuses the manager, does not nest a
+    // sidebar/menu, and rejects non-admin users before calling the API.
+    await page.evaluate(()=>{
+      const old=document.querySelector("powerbackdrop-panel");
+      old.remove();
+      const card=document.createElement("powerbackdrop-card");
+      card.setConfig({type:"custom:powerbackdrop-card"});
+      card.hass={user:{is_admin:false},fetchWithAuth:()=>{throw Error("Non-admin requested management API")}};
+      document.body.append(card);
+    });
+    await page.getByText("PowerBackdrop management requires a Home Assistant administrator.").waitFor();
+    assert.equal(await page.locator("powerbackdrop-card powerbackdrop-panel").count(),0);
+    await page.evaluate(()=>{
+      document.querySelector("powerbackdrop-card").hass={user:{is_admin:true},fetchWithAuth:(url,init)=>fetch(url,init)};
+    });
+    await page.getByRole("button",{name:"Mountain.png",exact:true}).waitFor();
+    assert.equal(await page.locator("powerbackdrop-panel[embedded]").count(),1);
+    assert.equal(await page.locator("#addDashboard").isVisible(),false);
+    assert.equal(await page.locator("ha-menu-button").isVisible(),false);
+    await page.setViewportSize({width:390,height:844});
+    const cardDimensions=await page.locator("powerbackdrop-card").evaluate(e=>({width:e.clientWidth,scrollWidth:e.scrollWidth}));
+    assert.ok(cardDimensions.scrollWidth<=cardDimensions.width+2,JSON.stringify(cardDimensions));
     if(process.env.SCREENSHOT) await page.screenshot({path:process.env.SCREENSHOT,fullPage:true});
     assert.deepEqual(errors,[]);
     console.log("PowerBackdrop browser smoke test passed");

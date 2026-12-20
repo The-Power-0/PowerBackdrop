@@ -2,6 +2,24 @@
 const BASE = "/api/powerbackdrop/manage";
 const PAGE_SIZE = 36;
 const NONE = "(None)";
+const CARD_TYPE = "custom:powerbackdrop-card";
+const VIEW_PATH = "powerbackdrop";
+
+// Append exactly one view, preserving the source configuration and all
+// existing dashboard settings. Never take over a strategy dashboard.
+function addWallpaperView(config) {
+  if (!config || !Array.isArray(config.views) || config.strategy) {
+    throw new Error("This dashboard is generated or not yet editable. Take control of it in Home Assistant first, then try again.");
+  }
+  const existing = config.views.find(view => view?.path === VIEW_PATH);
+  if (existing) {
+    if (existing.type === "panel" && existing.cards?.length === 1 && existing.cards[0]?.type === CARD_TYPE) {
+      return {config, added:false};
+    }
+    throw new Error("A different tab already uses the path powerbackdrop. Use the manual card configuration or rename that tab.");
+  }
+  return {config:{...config,views:[...config.views,{title:"PowerBackdrop",path:VIEW_PATH,icon:"mdi:wallpaper",type:"panel",cards:[{type:CARD_TYPE}]}]},added:true};
+}
 const el = (tag, text, cls) => {
   const node = document.createElement(tag);
   if (text !== undefined) node.textContent = text;
@@ -58,8 +76,8 @@ class PowerBackdropPanel extends HTMLElement {
 
   build() {
     this.shadowRoot.innerHTML = `
-      <link rel="stylesheet" href="/powerbackdrop_assets/panel.css?v=0.2.0b1">
-      <header><ha-menu-button></ha-menu-button><ha-icon icon="mdi:wallpaper"></ha-icon><h1>PowerBackdrop</h1><span class="spacer"></span><button id="rescan">Rescan</button></header>
+      <link rel="stylesheet" href="/powerbackdrop_assets/panel.css?v=0.2.1b1">
+      <header><ha-menu-button></ha-menu-button><ha-icon icon="mdi:wallpaper"></ha-icon><h1>PowerBackdrop</h1><span class="spacer"></span><button id="addDashboard">Add to dashboard</button><button id="rescan">Rescan</button></header>
       <main>
         <div class="layout">
           <section class="card">
@@ -88,6 +106,13 @@ class PowerBackdropPanel extends HTMLElement {
           <div id="rules" class="rules"></div>
         </section>
         <div id="status" role="status" aria-live="polite" hidden></div>
+        <dialog id="placement"><form id="placementForm">
+          <h2>Add PowerBackdrop to a dashboard</h2>
+          <label class="field">Existing dashboard<select id="dashboardSelect" required></select></label>
+          <div class="subtle">Adds one full-width PowerBackdrop tab to the selected dashboard. Existing tabs and cards are left unchanged. Only editable storage dashboards are listed.</div>
+          <div id="placementError" role="alert" class="warning" hidden></div>
+          <div class="toolbar"><button id="cancelPlacement" type="button">Cancel</button><button id="savePlacement" class="primary" type="submit" disabled>Add tab</button></div>
+        </form></dialog>
         <dialog id="editor"><form id="ruleForm">
           <h2 id="editorTitle">New schedule</h2>
           <label class="field">Name<input id="ruleTitle" type="text" maxlength="80" required placeholder="Evening wallpapers"></label>
@@ -119,6 +144,9 @@ class PowerBackdropPanel extends HTMLElement {
     this.$("#prev").onclick = () => { this.page--; this.renderGallery(); };
     this.$("#next").onclick = () => { this.page++; this.renderGallery(); };
     this.$("#rescan").onclick = () => this.run(async () => { await this.change("rescan"); this.notice("Library refreshed."); });
+    this.$("#addDashboard").onclick = () => this.openPlacement();
+    this.$("#cancelPlacement").onclick = () => this.$("#placement").close();
+    this.$("#placementForm").onsubmit = e => { e.preventDefault(); this.savePlacement(); };
     this.$("#all").onclick = () => { this.targets = new Set(this.model.devices.map(d => d.id)); this.renderDevices(); };
     this.$("#none").onclick = () => { this.targets.clear(); this.renderDevices(); };
     this.$("#apply").onclick = () => this.apply();
@@ -305,7 +333,7 @@ class PowerBackdropPanel extends HTMLElement {
       const retrieved=delivery.wallpaper===device.wallpaper && ["served","not_modified"].includes(delivery.status);
       const last=el("div",delivery.wallpaper?("Last retrieved: "+delivery.wallpaper+" · "+stamp(delivery.retrieved_at)):"No plugin delivery recorded since HA started.","row-text");
       const outcome=el("div",retrieved?"Assignment retrieved":device.wallpaper===NONE?"No assignment":"Awaiting plugin retrieval", "row-text "+(retrieved?"good":"warning"));
-      const adb=el("div",device.adb?("ADB: "+(device.adb_state||"configured")):"ADB not configured","row-text");
+      const adb=el("div",device.adb?("TV state: "+(device.adb_state||"unknown")+" · ADB configured"):"ADB not configured","row-text");
       if(refresh.status) adb.append(" · "+({requested:"refresh requested",failed:"refresh failed",unavailable:"refresh unavailable"}[refresh.status]||refresh.status)+" "+stamp(refresh.at));
       details.append(title,assigned,outcome,last,adb); row.append(check,details); list.append(row);
     }
@@ -318,10 +346,56 @@ class PowerBackdropPanel extends HTMLElement {
     this.$("#apply").textContent=count?"Apply to "+count+" TV"+(count===1?"":"s"):"Apply to selected TVs";
     this.$("#refresh").disabled=this.busy||!count;
     this.$("#clearAssignment").disabled=this.busy||!count;
-    for(const id of ["upload","rescan","newRule","all","none","delete"]) {
+    for(const id of ["upload","rescan","addDashboard","newRule","all","none","delete"]) {
       const node=this.$("#"+id); if(node) node.disabled=this.busy||(id==="newRule"&&(!this.model.images.length||!this.model.devices.length));
     }
   }
+  async openPlacement() {
+    const dialog=this.$("#placement"), select=this.$("#dashboardSelect");
+    const error=this.$("#placementError"), save=this.$("#savePlacement");
+    select.replaceChildren(); error.hidden=true; save.disabled=true;
+    this.dashboards=[];
+    dialog.showModal();
+    try {
+      if (!this._hass?.callWS) throw new Error("Dashboard management is not available in this Home Assistant session.");
+      const dashboards=await this._hass.callWS({type:"lovelace/dashboards/list"});
+      if (!dialog.open) return;
+      this.dashboards=(Array.isArray(dashboards)?dashboards:[]).filter(d=>d?.mode==="storage"&&typeof d.url_path==="string"&&d.url_path);
+      if (!this.dashboards.length) throw new Error("No editable storage dashboards found. You can still add the custom:powerbackdrop-card card manually.");
+      const placeholder=el("option","Choose a dashboard");
+      placeholder.value=""; placeholder.disabled=true; placeholder.selected=true; select.append(placeholder);
+      for(const d of this.dashboards) {
+        const option=el("option",d.title||d.url_path); option.value=d.url_path; select.append(option);
+      }
+      select.onchange=()=>{save.disabled=!select.value;error.hidden=true;};
+    } catch(e) {
+      error.textContent=e.message||String(e);error.hidden=false;
+    }
+  }
+  async savePlacement() {
+    const select=this.$("#dashboardSelect"), button=this.$("#savePlacement");
+    const error=this.$("#placementError");
+    const dashboard=this.dashboards?.find(d=>d.url_path===select.value);
+    if(button.disabled||!dashboard) return;
+    button.disabled=true; select.disabled=true; error.hidden=true;
+    this.$("#cancelPlacement").disabled=true;
+    try {
+      // Fetch just before saving; never rely on an old cached dashboard.
+      const latest=await this._hass.callWS({type:"lovelace/config",url_path:dashboard.url_path,force:true});
+      const result=addWallpaperView(latest);
+      if(result.added) await this._hass.callWS({type:"lovelace/config/save",url_path:dashboard.url_path,config:result.config});
+      this.$("#placement").close();
+      this.notice(result.added?"PowerBackdrop tab added to "+(dashboard.title||dashboard.url_path)+".":"PowerBackdrop is already installed in "+(dashboard.title||dashboard.url_path)+".");
+      const link=el("a","Open the new tab");
+      link.href="/"+encodeURIComponent(dashboard.url_path)+"/"+VIEW_PATH;
+      this.$("#status").append(" ",link);
+    }catch(e){
+      error.textContent=e.message||String(e);error.hidden=false;
+    }finally{
+      button.disabled=!select.value;select.disabled=false;this.$("#cancelPlacement").disabled=false;
+    }
+  }
+
   async upload(files) {
     if(!files.length) return;
     await this.run(async()=>{
@@ -432,3 +506,49 @@ class PowerBackdropPanel extends HTMLElement {
 }
 
 if (!customElements.get("powerbackdrop-panel")) customElements.define("powerbackdrop-panel", PowerBackdropPanel);
+
+// Reuse the exact same manager inside a Lovelace card. The dashboard owns the
+// outer layout and navigation, so the manager does not create a second scroll
+// container or another Home Assistant menu button.
+class PowerBackdropCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({mode:"open"});
+    const style=el("style",":host{display:block;min-width:0} powerbackdrop-panel{display:block} .denied{padding:20px;color:var(--secondary-text-color)}");
+    this.content=el("div");
+    this.shadowRoot.append(style,this.content);
+  }
+  setConfig(config) {
+    if (!config || typeof config !== "object") throw new Error("Invalid PowerBackdrop card configuration");
+    this.config=config;
+    this.renderCard();
+  }
+  set hass(value) {
+    this._hass=value;
+    this.renderCard();
+  }
+  renderCard() {
+    if (!this.config) return;
+    if (this._hass?.user && !this._hass.user.is_admin) {
+      if (this.manager) { this.manager.remove(); this.manager=null; }
+      if (!this.content.firstChild) this.content.append(el("div","PowerBackdrop management requires a Home Assistant administrator.","denied"));
+      return;
+    }
+    if (!this.manager) {
+      this.content.replaceChildren();
+      this.manager=document.createElement("powerbackdrop-panel");
+      this.manager.setAttribute("embedded","");
+      this.content.append(this.manager);
+    }
+    if (this._hass) this.manager.hass=this._hass;
+  }
+  getCardSize() { return 12; }
+  getGridOptions() { return {columns:12,rows:"auto",min_columns:6}; }
+  static getStubConfig() { return {type:CARD_TYPE}; }
+}
+
+if (!customElements.get("powerbackdrop-card")) customElements.define("powerbackdrop-card",PowerBackdropCard);
+window.customCards=window.customCards||[];
+if (!window.customCards.some(card=>card.type==="powerbackdrop-card")) {
+  window.customCards.push({type:"powerbackdrop-card",name:"PowerBackdrop",description:"Manage the shared wallpaper library, TV assignments and schedules.",preview:false,documentationURL:"https://github.com/The-Power-0/PowerBackdrop"});
+}

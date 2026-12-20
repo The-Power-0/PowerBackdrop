@@ -3,7 +3,7 @@ from pathlib import Path
 import json
 
 from aiohttp import web
-from homeassistant.components import panel_custom
+from homeassistant.components import frontend, panel_custom
 from homeassistant.components.http import HomeAssistantView, StaticPathConfig
 from homeassistant.exceptions import HomeAssistantError
 
@@ -27,10 +27,14 @@ async def async_register_manager(runtime):
     hass.http.register_view(ManagerView(runtime))
     hass.http.register_view(UploadView(runtime))
     hass.http.register_view(ThumbnailView(runtime))
+    # Home Assistant loads the same versioned ES module for Lovelace and the
+    # custom panel, so the card works without a HACS dashboard resource entry.
+    module_url = f"{FRONTEND}/panel.js?v=0.2.1b1"
+    frontend.add_extra_js_url(hass, module_url)
     await panel_custom.async_register_panel(
         hass, frontend_url_path="powerbackdrop", webcomponent_name="powerbackdrop-panel",
         sidebar_title="PowerBackdrop", sidebar_icon="mdi:wallpaper",
-        module_url=f"{FRONTEND}/panel.js?v=0.2.0b1", require_admin=True,
+        module_url=module_url, require_admin=True,
         config_panel_domain="powerbackdrop",
     )
 
