@@ -3,7 +3,7 @@
 
 [![Validate](https://github.com/The-Power-0/PowerBackdrop/actions/workflows/validate.yml/badge.svg)](https://github.com/The-Power-0/PowerBackdrop/actions/workflows/validate.yml)
 
-**0.1.0 Beta** · Independent Home Assistant custom integration for centralized wallpapers with [PowerBackdrop-Plugin](https://github.com/The-Power-0/PowerBackdrop-Plugin), a native Arc Launcher wallpaper provider.
+**0.1.1 Beta** · Independent Home Assistant custom integration for centralized wallpapers with [PowerBackdrop-Plugin](https://github.com/The-Power-0/PowerBackdrop-Plugin), a native PowerLauncher and Arc Launcher wallpaper provider.
 
 ## Features
 
@@ -11,8 +11,8 @@
 - Set the same image on all devices in a single Home Assistant action.
 - Efficient JPEG output capped to 1080p or 4K; supports JPEG, PNG and WebP originals.
 - Device-specific authentication; no HA long-lived access token on the TV.
-- Plugin caches the last successful image and operates only when Arc requests it.
-- Development support for protected PowerLauncher ADB refresh; the stock Arc refresh command remains experimental.
+- Plugin caches the last successful image and operates only when the launcher requests it.
+- Protected PowerLauncher ADB refresh; the stock Arc refresh command remains experimental.
 
 ## Install in HACS / Marketplace
 
@@ -29,7 +29,7 @@ The integration creates a `powerbackdrop` folder inside HA's configured local me
 
 Upload JPEG, PNG or WebP files to that folder using HA Media → My media (where upload is supported) or your normal server file manager. The beta expects files directly inside that folder (no nested albums). Files are limited to 32 MiB and 40 million source pixels. Run the **Refresh wallpaper library** button or action after adding or removing files.
 
-Each device has a **Wallpaper** select entity. Choose the image to apply. Install the signed plugin APK from [plugin releases](https://github.com/The-Power-0/PowerBackdrop-Plugin/releases), enter HA URL (e.g. `http://YOUR_HA_IP:8123`), device ID and token, then select the provider in Arc Launcher.
+Each device has a **Wallpaper** select entity. Choose the image to apply. Install the signed plugin APK from [plugin releases](https://github.com/The-Power-0/PowerBackdrop-Plugin/releases), enter HA URL (e.g. `http://YOUR_HA_IP:8123`), device ID and token, then select the provider in PowerLauncher or Arc Launcher.
 
 ## Automations
 
@@ -59,7 +59,7 @@ action: powerbackdrop.refresh_library
 data: {}
 ```
 
-**Development PowerLauncher support** (requires a compatible PowerLauncher and companion plugin build, and a configured Android Debug Bridge media player; the released beta predates this). Trigger a refresh:
+**PowerLauncher support** (requires [PowerLauncher 0.8.0 Beta](https://github.com/The-Power-0/PowerLauncher/releases/tag/v0.8.0-beta), [PowerBackdrop Plugin 0.1.1 Beta](https://github.com/The-Power-0/PowerBackdrop-Plugin/releases/tag/v0.1.1-beta), and a configured Android Debug Bridge media player). Trigger a refresh:
 
 ```yaml
 action: powerbackdrop.refresh_provider
@@ -77,7 +77,7 @@ Returns a JPEG and an ETag, 304 when unchanged, 401 for invalid credentials, or 
 
 ## Beta limitations
 
-Static images only, not video. Upload uses existing HA media/file management rather than a custom gallery card. The first beta has not been tested on physical Fire TV hardware. No automatic firmware/launcher updates or device power changes. To change a lost token, remove and re-add the HA TV entry and update the APK.
+Static images only, not video. Upload uses existing HA media/file management rather than a custom gallery card. The first beta connected to three physical Fire TVs; the new launcher-discovery and on-demand refresh paths need physical-device validation. No automatic firmware/launcher updates or device power changes. To change a lost token, remove and re-add the HA TV entry and update the APK.
 
 ## HACS default repository readiness
 
