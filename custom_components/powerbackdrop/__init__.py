@@ -1,4 +1,4 @@
-"""Manage a shared local wallpaper library and per-TV selections."""
+"""Manage one local image library and per-TV wallpaper assignments."""
 from __future__ import annotations
 
 import asyncio
@@ -16,11 +16,13 @@ from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.util import dt as dt_util
 
 from .const import (API_PATH, CONF_ADB_ENTITY, CONF_DEVICE_ID, CONF_RESOLUTION, CONF_TOKEN,
                     CONF_WALLPAPER, DOMAIN, HEADER_TOKEN, NONE)
 from .library import jpeg_wallpaper, scan_library, token_matches
 from .launcher import LAUNCHERS, refresh_command
+from .schedules import ScheduleManager
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SELECT, Platform.BUTTON]
@@ -33,22 +35,93 @@ class Runtime:
     root: Path
     entries: dict[str, ConfigEntry] = field(default_factory=dict)
     names: list[str] = field(default_factory=list)
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    image_slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(2))
+    delivery: dict[str, dict] = field(default_factory=dict)
+    refresh_status: dict[str, dict] = field(default_factory=dict)
+    schedules: ScheduleManager = field(init=False)
 
-    async def scan(self) -> None:
+    async def image_job(self, function, *args):
+        # Decoding high-resolution photos can use significant memory. Bound
+        # concurrent decoding across TV requests, thumbnail requests and uploads.
+        async with self.image_slots:
+            return await self.hass.async_add_executor_job(function, *args)
+
+    async def scan_locked(self) -> None:
         self.names = await self.hass.async_add_executor_job(scan_library, self.root)
         async_dispatcher_send(self.hass, REFRESH_SIGNAL)
 
-    async def select(self, entry: ConfigEntry, filename: str) -> None:
-        if filename != NONE:
-            # Validate image before persisting a selection.
+    async def scan(self) -> None:
+        async with self.lock:
+            await self.scan_locked()
+
+    def get_targets(self, targets, *, allow_all=False) -> list[ConfigEntry]:
+        if not isinstance(targets, list) or any(not isinstance(t, str) for t in targets):
+            raise HomeAssistantError("Invalid TV selection")
+        if not targets and allow_all:
+            targets = list(self.entries)
+        if not targets:
+            raise HomeAssistantError("Choose at least one PowerBackdrop TV")
+        if len(set(targets)) != len(targets) or any(t not in self.entries for t in targets):
+            raise HomeAssistantError("Unknown or duplicate TV selection")
+        return [self.entries[t] for t in targets]
+
+    def can_refresh(self, entry) -> bool:
+        adb = entry.data.get(CONF_ADB_ENTITY)
+        return bool(adb and self.hass.services.has_service("androidtv", "adb_command"))
+
+    async def request_refresh(self, entries, launcher="auto"):
+        command = refresh_command(launcher)
+        # Multiple entries may share an ADB entity: send the command once per entity.
+        async def send(adb):
             try:
-                await self.hass.async_add_executor_job(
-                    jpeg_wallpaper, self.root, filename, entry.data[CONF_RESOLUTION]
-                )
+                await asyncio.wait_for(self.hass.services.async_call(
+                    "androidtv", "adb_command", {"entity_id": adb, "command": command},
+                    blocking=True), timeout=20)
+                return "requested"
+            except Exception as exc:
+                _LOGGER.warning("Wallpaper refresh failed for %s: %s", adb, exc)
+                return "failed"
+
+        adbs = {e.data[CONF_ADB_ENTITY] for e in entries if self.can_refresh(e)}
+        ordered = sorted(adbs)
+        statuses = dict(zip(ordered, await asyncio.gather(*(send(a) for a in ordered))))
+        result = []
+        for entry in entries:
+            device = entry.data[CONF_DEVICE_ID]
+            status = statuses.get(entry.data.get(CONF_ADB_ENTITY), "unavailable")
+            self.refresh_status[device] = {"status": status, "at": dt_util.utcnow().isoformat()}
+            result.append({"device_id": device, "title": entry.title, "refresh": status})
+        return result
+
+    async def apply_locked(self, entries, filename, refresh=True, launcher="auto", strict=False):
+        if not isinstance(filename, str):
+            raise HomeAssistantError("Choose a wallpaper")
+        if launcher not in LAUNCHERS:
+            raise HomeAssistantError("Unknown launcher")
+        if strict and refresh and any(not self.can_refresh(e) for e in entries):
+            raise HomeAssistantError("Every selected TV needs an Android Debug Bridge entity")
+        if filename != NONE:
+            try:
+                for resolution in {e.data[CONF_RESOLUTION] for e in entries}:
+                    await self.image_job(jpeg_wallpaper, self.root, filename, resolution)
             except (ValueError, OSError) as exc:
                 raise HomeAssistantError(f"Invalid wallpaper: {exc}") from exc
-        self.hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_WALLPAPER: filename})
+        if filename != NONE and filename not in self.names:
+            await self.scan_locked()
+        for entry in entries:
+            self.hass.config_entries.async_update_entry(
+                entry, data={**entry.data, CONF_WALLPAPER: filename})
         async_dispatcher_send(self.hass, REFRESH_SIGNAL)
+        if refresh and filename != NONE:
+            return await self.request_refresh(entries, launcher)
+        return [{"device_id": e.data[CONF_DEVICE_ID], "title": e.title, "refresh": "not_requested"}
+                for e in entries]
+
+    async def select(self, entry: ConfigEntry, filename: str) -> None:
+        # Entity changes refresh automatically if the TV has ADB configured.
+        async with self.lock:
+            await self.apply_locked([entry], filename, refresh=True)
 
 
 class WallpaperView(HomeAssistantView):
@@ -65,84 +138,64 @@ class WallpaperView(HomeAssistantView):
         if entry is None or not token_matches(entry.data[CONF_TOKEN], token):
             return web.Response(status=401, headers={"Cache-Control": "no-store"})
         selected = entry.data.get(CONF_WALLPAPER, NONE)
+        stamp = dt_util.utcnow().isoformat()
+        previous = self.runtime.delivery.get(device_id, {})
         if selected == NONE:
+            self.runtime.delivery[device_id] = {**previous, "checked_at": stamp, "status": "no_selection"}
             return web.Response(status=404)
         try:
-            image, etag = await self.runtime.hass.async_add_executor_job(
+            image, etag = await self.runtime.image_job(
                 jpeg_wallpaper, self.runtime.root, selected, entry.data[CONF_RESOLUTION]
             )
         except (ValueError, OSError):
+            self.runtime.delivery[device_id] = {**previous, "checked_at": stamp, "status": "unavailable"}
             return web.Response(status=404)
         quoted = f'"{etag}"'
         headers = {"ETag": quoted, "Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff"}
-        if request.headers.get("If-None-Match") == quoted:
+        unchanged = request.headers.get("If-None-Match") == quoted
+        latest = self.runtime.delivery.get(device_id, {})
+        if latest.get("checked_at", "") <= stamp:
+            self.runtime.delivery[device_id] = {
+                "checked_at": stamp, "retrieved_at": stamp,
+                "served_at": stamp if not unchanged else latest.get("served_at"),
+                "wallpaper": selected, "status": "not_modified" if unchanged else "served",
+            }
+        if unchanged:
             return web.Response(status=304, headers=headers)
         return web.Response(body=image, content_type="image/jpeg", headers=headers)
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    from .panel import async_register_manager
     local = hass.config.media_dirs.get("local")
     root = Path(local) / "powerbackdrop" if local else Path(hass.config.path("powerbackdrop", "wallpapers"))
     runtime = Runtime(hass, root)
     hass.data[DOMAIN] = runtime
     hass.http.register_view(WallpaperView(runtime))
+    await runtime.scan()
+    runtime.schedules = ScheduleManager(runtime)
+    await runtime.schedules.async_start()
+    await async_register_manager(runtime)
 
     async def refresh_library(_call: ServiceCall) -> None:
         await runtime.scan()
 
-    def adb_targets(entries: list[ConfigEntry]) -> list[str]:
-        if not hass.services.has_service("androidtv", "adb_command"):
-            raise HomeAssistantError("Android Debug Bridge integration is not loaded")
-        entities = []
-        for entry in entries:
-            adb = entry.data.get(CONF_ADB_ENTITY)
-            if not adb:
-                raise HomeAssistantError(f"No ADB entity configured for {entry.title}")
-            if adb not in entities:
-                entities.append(adb)
-        return entities
-
-    async def request_refresh(entities: list[str], launcher: str) -> None:
-        command = refresh_command(launcher)
-        await asyncio.gather(*(
-            hass.services.async_call("androidtv", "adb_command",
-                {"entity_id": adb, "command": command}, blocking=True)
-            for adb in entities
-        ))
-
     async def apply_wallpaper(call: ServiceCall) -> None:
-        targets = call.data.get("device_ids", [])
-        entries = [runtime.entries[device] for device in targets if device in runtime.entries] if targets else list(runtime.entries.values())
-        if targets and len(entries) != len(set(targets)):
-            raise HomeAssistantError("Unknown device ID")
-        if not entries:
-            raise HomeAssistantError("No PowerBackdrop devices configured")
-        entities = adb_targets(entries) if call.data.get("refresh", False) else []
-        filename = call.data["wallpaper"]
-        # Validate all targets before changing any device.
-        if filename != NONE:
-            try:
-                for resolution in {e.data[CONF_RESOLUTION] for e in entries}:
-                    await hass.async_add_executor_job(jpeg_wallpaper, root, filename, resolution)
-            except (ValueError, OSError) as exc:
-                raise HomeAssistantError(f"Invalid wallpaper: {exc}") from exc
-        for entry in entries:
-            hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_WALLPAPER: filename})
-        async_dispatcher_send(hass, REFRESH_SIGNAL)
-        if entities:
-            await request_refresh(entities, call.data.get("launcher", "auto"))
+        async with runtime.lock:
+            entries = runtime.get_targets(call.data.get("device_ids", []), allow_all=True)
+            result = await runtime.apply_locked(entries, call.data["wallpaper"],
+                call.data.get("refresh", False), call.data.get("launcher", "auto"), strict=True)
+        if any(r["refresh"] == "failed" for r in result):
+            raise HomeAssistantError("Wallpaper saved, but refresh failed for one or more TVs")
 
     async def refresh_provider(call: ServiceCall) -> None:
-        targets = call.data.get("device_ids", []) or list(runtime.entries)
-        entries = []
-        for device in targets:
-            entry = runtime.entries.get(device)
-            if entry is None:
-                raise HomeAssistantError(f"Unknown device: {device}")
-            entries.append(entry)
-        if not entries:
-            raise HomeAssistantError("No PowerBackdrop devices configured")
-        await request_refresh(adb_targets(entries), call.data.get("launcher", "auto"))
+        async with runtime.lock:
+            entries = runtime.get_targets(call.data.get("device_ids", []), allow_all=True)
+            if any(not runtime.can_refresh(e) for e in entries):
+                raise HomeAssistantError("Every selected TV needs an Android Debug Bridge entity")
+            result = await runtime.request_refresh(entries, call.data.get("launcher", "auto"))
+        if any(r["refresh"] == "failed" for r in result):
+            raise HomeAssistantError("Refresh failed for one or more TVs")
 
     targets = vol.Schema({vol.Optional("device_ids", default=[]): vol.All(cv.ensure_list, [cv.string])})
     launcher_option = {vol.Optional("launcher", default="auto"): vol.In(LAUNCHERS)}
@@ -157,8 +210,9 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runtime: Runtime = hass.data[DOMAIN]
-    await runtime.scan()
-    runtime.entries[entry.data[CONF_DEVICE_ID]] = entry
+    async with runtime.lock:
+        await runtime.scan_locked()
+        runtime.entries[entry.data[CONF_DEVICE_ID]] = entry
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
@@ -166,5 +220,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         return False
-    hass.data[DOMAIN].entries.pop(entry.data[CONF_DEVICE_ID], None)
+    runtime = hass.data[DOMAIN]
+    async with runtime.lock:
+        device = entry.data[CONF_DEVICE_ID]
+        runtime.entries.pop(device, None)
+        runtime.delivery.pop(device, None)
+        runtime.refresh_status.pop(device, None)
     return True

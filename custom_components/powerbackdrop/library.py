@@ -83,3 +83,99 @@ def _encode_cached(path: Path, resolution: str, modified_ns: int, file_size: int
         raise ValueError("Invalid image") from exc
     data = out.getvalue()
     return data, hashlib.sha256(data).hexdigest()
+
+
+def validate_upload_name(name: str) -> str:
+    """Reject unsafe names and require a supported image extension."""
+    if (not isinstance(name, str) or not name or len(name.encode("utf-8")) > 240
+            or name.startswith(".") or name != name.strip()
+            or any(c in name for c in "/\\") or any(ord(c) < 32 or ord(c) == 127 for c in name)
+            or Path(name).suffix.lower() not in IMAGE_EXTENSIONS):
+        raise ValueError("Choose a valid JPEG, PNG or WebP filename")
+    return name
+
+
+def upload_image(root: Path, name: str, content: bytes) -> None:
+    """Validate a single static image and atomically publish without overwriting."""
+    import os
+    import tempfile
+
+    validate_upload_name(name)
+    if not content or len(content) > MAX_FILE_BYTES:
+        raise ValueError("Image must be between 1 byte and 32 MiB")
+    formats = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG", ".webp": "WEBP"}
+    try:
+        with Image.open(BytesIO(content)) as source:
+            if source.format != formats[Path(name).suffix.lower()]:
+                raise ValueError("Image content does not match its filename extension")
+            if source.width * source.height > 40_000_000:
+                raise ValueError("Image exceeds the 40 million pixel limit")
+            if getattr(source, "is_animated", False):
+                raise ValueError("Animated images are not supported yet")
+            source.load()
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
+        raise ValueError("Invalid or damaged image") from exc
+    root.mkdir(parents=True, exist_ok=True)
+    path = root / name
+    if path.exists() or path.is_symlink():
+        raise ValueError("An image with that name already exists")
+    # A temp file in the same directory plus hard-link publication avoids a
+    # race with another upload or an external filesystem writer.
+    fd, temporary = tempfile.mkstemp(prefix=".upload-", dir=root)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            os.link(temporary, path)
+        except FileExistsError as exc:
+            raise ValueError("An image with that name already exists") from exc
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def delete_image(root: Path, name: str) -> None:
+    validate_upload_name(name)
+    safe_image(root, name).unlink()
+    _encode_cached.cache_clear()
+    _thumbnail_cached.cache_clear()
+
+
+def image_metadata(root: Path) -> list[dict]:
+    """Cheap filesystem inventory; thumbnails are generated only on demand."""
+    result = []
+    for name in scan_library(root):
+        try:
+            stat = safe_image(root, name).stat()
+        except (ValueError, OSError):
+            continue
+        result.append({"name": name, "size": stat.st_size, "revision": str(stat.st_mtime_ns)})
+    return result
+
+
+def thumbnail_jpeg(root: Path, name: str, preview: bool = False) -> bytes:
+    path = safe_image(root, name)
+    stat = path.stat()
+    return _thumbnail_cached(path, stat.st_mtime_ns, stat.st_size, preview)
+
+
+@lru_cache(maxsize=48)
+def _thumbnail_cached(path: Path, modified_ns: int, size: int, preview: bool) -> bytes:
+    with path.open("rb") as handle:
+        content = handle.read(MAX_FILE_BYTES + 1)
+    if len(content) > MAX_FILE_BYTES:
+        raise ValueError("Image exceeds size limit")
+    try:
+        with Image.open(BytesIO(content)) as source:
+            if source.format not in {"JPEG", "PNG", "WEBP"} or source.width * source.height > 40_000_000:
+                raise ValueError("Invalid image")
+            # JPEG decoder may downsample before allocating the full image.
+            source.draft("RGB", (1280, 720) if preview else (480, 270))
+            image = ImageOps.exif_transpose(source).convert("RGB")
+            image.thumbnail((1280, 720) if preview else (480, 270), Image.Resampling.LANCZOS)
+            output = BytesIO()
+            image.save(output, "JPEG", quality=83)
+            return output.getvalue()
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
+        raise ValueError("Invalid image") from exc

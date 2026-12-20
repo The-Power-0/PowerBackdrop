@@ -25,23 +25,34 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - run: pip install pillow
+      - run: pip install pillow aiohttp
       - run: python -m unittest discover -s tests -v
       - run: python -m compileall -q custom_components
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check custom_components/powerbackdrop/frontend/panel.js
+      - run: npm install --no-save --no-package-lock playwright@1.51.1
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/test_panel_browser.cjs
   publish-beta:
     if: github.repository == 'The-Power-0/PowerBackdrop' && github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [hacs, hassfest, test]
+    needs: [hacs, hassfest, test, browser]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Publish validated 0.1.1 beta
+      - name: Publish validated 0.2.0 beta
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           version=$(python -c 'import json; print(json.load(open("custom_components/powerbackdrop/manifest.json"))["version"])')
-          if [ "$version" != "0.1.1b1" ]; then exit 0; fi
-          if gh release view v0.1.1b1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 0; fi
-          gh release create v0.1.1b1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "PowerBackdrop 0.1.1 Beta" --notes-file RELEASE_NOTES.md
+          if [ "$version" != "0.2.0b1" ]; then exit 0; fi
+          if gh release view v0.2.0b1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 0; fi
+          gh release create v0.2.0b1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "PowerBackdrop 0.2.0 Beta" --notes-file RELEASE_NOTES.md

@@ -3,11 +3,14 @@
 
 [![Validate](https://github.com/The-Power-0/PowerBackdrop/actions/workflows/validate.yml/badge.svg)](https://github.com/The-Power-0/PowerBackdrop/actions/workflows/validate.yml)
 
-**0.1.1 Beta** · Independent Home Assistant custom integration for centralized wallpapers with [PowerBackdrop-Plugin](https://github.com/The-Power-0/PowerBackdrop-Plugin), a native PowerLauncher and Arc Launcher wallpaper provider.
+**0.2.0 Beta** · Independent Home Assistant custom integration for centralized wallpapers with [PowerBackdrop-Plugin](https://github.com/The-Power-0/PowerBackdrop-Plugin), a native PowerLauncher and Arc Launcher wallpaper provider.
 
 ## Features
 
+- **PowerBackdrop sidebar panel**: upload, preview, search, delete, assign and schedule images directly in Home Assistant.
 - One shared local media folder; independent wallpaper selection per TV.
+- Daily and interval rotations, ordered image playlists and optional recurring seasonal date ranges.
+- Last plugin retrieval and refresh-request status for each TV; no claims of actual screen rendering.
 - Set the same image on all devices in a single Home Assistant action.
 - Efficient JPEG output capped to 1080p or 4K; supports JPEG, PNG and WebP originals.
 - Device-specific authentication; no HA long-lived access token on the TV.
@@ -23,13 +26,19 @@ Install PowerBackdrop, restart Home Assistant, then go to **Settings → Devices
 
 If using a version of HA or HACS with prerelease filtering, enable beta/prerelease releases. Manual installation: copy `custom_components/powerbackdrop` to your HA configuration's `custom_components/` folder and restart.
 
-## Upload wallpapers
+## Manage wallpapers
 
-The integration creates a `powerbackdrop` folder inside HA's configured local media directory (commonly `/media/powerbackdrop`). If no local media directory is configured, it creates `/config/powerbackdrop/wallpapers`.
+After installing or updating to **0.2.0 Beta**, restart Home Assistant and refresh the browser/app. Open **PowerBackdrop** in the sidebar (administrators only).
 
-Upload JPEG, PNG or WebP files to that folder using HA Media → My media (where upload is supported) or your normal server file manager. The beta expects files directly inside that folder (no nested albums). Files are limited to 32 MiB and 40 million source pixels. Run the **Refresh wallpaper library** button or action after adding or removing files.
+1. **Upload images**: select multiple JPEG, PNG or WebP files, or drag and drop them. Each original is stored once on the HA server, and thumbnails are generated on demand. The panel never uploads images to separate TVs.
+2. Select an image in the gallery, choose one or more TVs, then press **Apply**. Immediate refresh defaults to PowerLauncher and requires the configured Android Debug Bridge media player. Auto detection and an experimental Arc command are available.
+3. Review the TV cards for saved assignments, the last successful plugin retrieval and the most recent ADB refresh result. These are delivery indicators, not confirmation of what is visible on screen.
+4. **Clear assignment** removes the saved preference; the TV may retain its last cached wallpaper. Delete unused images from the gallery. Assigned images and schedule members are protected against deletion.
+5. Create daily or interval schedules under **Schedules & rotations**. Add one or more images in order, select TVs, and optionally enter annual season start/end dates (MM-DD, including ranges that cross New Year). Schedules run in Home Assistant's local timezone; only one enabled schedule can target a TV during overlapping seasons. Daily schedules catch up once on the same day; interval rotations resume without replaying missed changes. Edits reset the playlist and run history. Scheduled assignments persist and are retrieved the next time a TV connects.
 
-Each device has a **Wallpaper** select entity. Choose the image to apply. Install the signed plugin APK from [plugin releases](https://github.com/The-Power-0/PowerBackdrop-Plugin/releases), enter HA URL (e.g. `http://YOUR_HA_IP:8123`), device ID and token, then select the provider in PowerLauncher or Arc Launcher.
+The integration keeps the same shared folder as previous versions: `/media/powerbackdrop` (if HA has a local media directory) or `/config/powerbackdrop/wallpapers`. Files are limited to 32 MiB and 40 million source pixels. Uploads validate actual image content, reject animated files, and never overwrite existing images. Files added externally can be picked up with **Rescan**. No configuration.yaml panel entry or dashboard resource is needed.
+
+Each TV retains its Wallpaper select entity and its existing device ID, token, resolution and wallpaper selection. Install [PowerBackdrop-Plugin 0.1.1 Beta](https://github.com/The-Power-0/PowerBackdrop-Plugin/releases/tag/v0.1.1-beta) and select PowerBackdrop in [PowerLauncher](https://github.com/The-Power-0/PowerLauncher/releases) (or Arc Launcher). Switching the select entity requests refresh automatically when ADB is configured. Existing automation service default behavior is unchanged unless `refresh: true` is specified.
 
 ## Automations
 
@@ -73,11 +82,11 @@ The refresh action does not confirm the wallpaper is visible. Auto targets Power
 ## Protocol v1
 
 `GET /api/powerbackdrop/v1/<device_id>/wallpaper` with `X-PowerBackdrop-Token: <device access token>`.
-Returns a JPEG and an ETag, 304 when unchanged, 401 for invalid credentials, or 404 when no valid image is selected. Use HTTPS when possible; plain HTTP is for trusted LANs only. No directory listing or arbitrary path access is exposed by the endpoint.
+Returns a JPEG and an ETag, 304 when unchanged, 401 for invalid credentials, or 404 when no valid image is selected. Use HTTPS when possible; plain HTTP is for trusted LANs only. No directory listing or arbitrary path access is exposed by the endpoint. The separate management API requires an authenticated HA administrator for every operation, including thumbnails. Device tokens are never returned by the management API.
 
 ## Beta limitations
 
-Static images only, not video. Upload uses existing HA media/file management rather than a custom gallery card. The first beta connected to three physical Fire TVs; the new launcher-discovery and on-demand refresh paths need physical-device validation. No automatic firmware/launcher updates or device power changes. To change a lost token, remove and re-add the HA TV entry and update the APK.
+Static images only, not video or live feeds. The PowerLauncher wallpaper plugin discovery fix was confirmed on a Fire TV Stick Lite. The management panel is a beta: CI validates backend logic and a browser fixture, but deployment on a live Home Assistant instance and end-to-end refresh timing still need physical-device validation. Delivery timestamps are in-memory since the last Home Assistant restart. Schedules and assignments persist on disk. No automatic firmware/launcher updates or device power changes. To change a lost token, remove and re-add the HA TV entry and update the APK.
 
 ## HACS default repository readiness
 
