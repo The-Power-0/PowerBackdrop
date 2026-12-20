@@ -1,9 +1,16 @@
 {
   "domain": "powerbackdrop",
   "name": "PowerBackdrop",
-  "codeowners": ["@The-Power-0"],
+  "categories": [
+    "media_entertainment.tv_streaming"
+  ],
+  "codeowners": [
+    "@The-Power-0"
+  ],
   "config_flow": true,
-  "dependencies": ["http"],
+  "dependencies": [
+    "http"
+  ],
   "documentation": "https://github.com/The-Power-0/PowerBackdrop",
   "integration_type": "device",
   "iot_class": "local_polling",
@@ -11,3 +18,4 @@
   "requirements": [],
   "version": "0.1.0b1"
 }
+
