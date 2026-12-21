@@ -50,22 +50,38 @@ class PlaybackApi(unittest.IsolatedAsyncioTestCase):
         self.view=api.MediaView(self.runtime)
     async def test_compatible_default_and_stale_downgrade(self):
         with patch.object(api,"hevc_usable",return_value=True):
-            _,_,quality,codec,assignment,level=await self.view.rendition(stub(headers={}),self.entry,self.source.name,"4k_60")
-            self.assertEqual((quality,codec,level),("4k_60","avc",0))
+            _,_,quality,codec,assignment,level,_=await self.view.rendition(stub(headers={}),self.entry,self.source.name,"4k_60")
+            self.assertEqual((quality,codec,level),("maximum","avc",0))
+            _,_,quality,codec,assignment,level,_=await self.view.rendition(stub(headers={"X-PowerBackdrop-Decoder":"hevc4k60"}),self.entry,self.source.name,"4k_60")
+            self.assertEqual((quality,codec,level),("4k_60","hevc",0))
             h={"X-PowerBackdrop-Decoder":"hevc4k60","X-PowerBackdrop-Assignment":assignment,"X-PowerBackdrop-Fallback":"1"}
-            _,_,quality,codec,_,level=await self.view.rendition(stub(headers=h),self.entry,self.source.name,"4k_60")
+            _,_,quality,codec,_,level,_=await self.view.rendition(stub(headers=h),self.entry,self.source.name,"4k_60")
             self.assertEqual((quality,codec,level),("ultra","hevc",1))
-            _,_,quality,codec,_,level=await self.view.rendition(stub(headers=h),self.entry,self.source.name,"maximum")
+            _,_,quality,codec,_,level,_=await self.view.rendition(stub(headers=h),self.entry,self.source.name,"maximum")
             self.assertEqual((quality,codec,level),("maximum","hevc",0))
     async def test_missing_or_failed_encoder_falls_back(self):
         h=stub(headers={"X-PowerBackdrop-Decoder":"hevc4k60"})
         with patch.object(api,"hevc_usable",return_value=False):
             result=await self.view.rendition(h,self.entry,self.source.name,"4k_60")
-            self.assertEqual(result[3],"avc")
+            self.assertEqual(result[2:4],("maximum","avc"))
         with patch.object(api,"hevc_usable",return_value=True):
             self.runtime.videos.request.side_effect=[(None,"failed"),(self.source,"ready")]
             result=await self.view.rendition(h,self.entry,self.source.name,"4k_60")
-            self.assertEqual(result[3],"avc")
+            self.assertEqual(result[2:4],("maximum","avc"))
+    async def test_persisted_decoder_profile(self):
+        from unittest.mock import Mock
+        self.runtime.hass.config_entries=stub(async_update_entry=Mock(side_effect=lambda e, data: setattr(e,"data",data)))
+        self.runtime.entries["tv"]=self.entry
+        self.entry.data["wallpaper"]="(None)"
+        headers={"X-PowerBackdrop-Token":self.entry.data["token"],"X-PowerBackdrop-Decoder":"hevc4k60",
+                 "X-PowerBackdrop-Model":"AFTMA08C15","X-PowerBackdrop-Decoder-Source":"fire_tv_model"}
+        with patch.object(api.WallpaperView,"get",new=AsyncMock(return_value=web.Response(status=200))):
+            await self.view.get(stub(headers=headers),"tv")
+            await self.view.get(stub(headers=headers),"tv")
+        self.runtime.hass.config_entries.async_update_entry.assert_called_once()
+        self.assertEqual(api.requested_decoder(headers),self.entry.data["decoder_info"])
+        from powerbackdrop.video import decoder_info
+        self.assertEqual(decoder_info(stub(data=dict(self.entry.data)))["capability"],"hevc4k60")
     async def test_snapshot_auth_stale_revision_and_size(self):
         view=api.PlaybackView(self.runtime)
         sha="a"*64

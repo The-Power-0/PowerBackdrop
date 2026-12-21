@@ -26,7 +26,7 @@ from .library import jpeg_wallpaper, scan_library, token_matches
 from .launcher import LAUNCHERS, refresh_command
 from .schedules import ScheduleManager
 from .video import (VideoQueue, is_video, probe, safe_video, digest, effective_quality,
-                    CONF_QUALITY, QUALITY_OPTIONS, tool_available, hevc_usable, playback_profile, rendition_key)
+                    CONF_QUALITY, QUALITY_OPTIONS, tool_available, hevc_usable, playback_profile, rendition_key, requested_decoder, avc_safe_quality)
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SELECT, Platform.BUTTON]
@@ -43,7 +43,6 @@ class Runtime:
     delivery: dict[str, dict] = field(default_factory=dict)
     refresh_status: dict[str, dict] = field(default_factory=dict)
     playback: dict[str, dict] = field(default_factory=dict)
-    decoder_caps: dict[str, str] = field(default_factory=dict)
     schedules: ScheduleManager = field(init=False)
     videos: VideoQueue = field(init=False)
 
@@ -188,39 +187,43 @@ class MediaView(WallpaperView):
 
     async def rendition(self, request, entry, name, requested):
         source = await self.runtime.hass.async_add_executor_job(safe_video, self.runtime.root, name)
-        assignment = await self.runtime.hass.async_add_executor_job(rendition_key, source, requested)
-        capability = request.headers.get("X-PowerBackdrop-Decoder", "avc")
-        if capability not in ("hevc1080p60", "hevc4k60"):
-            capability = "avc"
+        capability = requested_decoder(request.headers)["capability"]
+        assignment = await self.runtime.hass.async_add_executor_job(
+            rendition_key, source, f"{requested}|codec-v3|{capability}")
         level = 0
         # A stale downgrade must not affect a newly assigned source or quality.
         if request.headers.get("X-PowerBackdrop-Assignment") == assignment:
             level = {"1": 1, "2": 2}.get(request.headers.get("X-PowerBackdrop-Fallback"), 0)
         quality, codec = playback_profile(requested, capability, level)
+        reason = ("Playback fallback requested" if level else
+                  "Client reports AVC only" if capability == "avc" else
+                  "HEVC decoder resolution limit" if quality != requested else "HEVC preferred")
         if codec == "hevc" and not await self.runtime.hass.async_add_executor_job(hevc_usable, self.runtime.root, source, quality):
-            codec = "avc"
+            quality, codec = avc_safe_quality(quality), "avc"
+            reason = "HEVC encoder unavailable"
         file, status = await self.runtime.videos.request(name, quality, codec)
         if codec == "hevc" and status == "failed":
-            codec = "avc"
+            quality, codec = avc_safe_quality(quality), "avc"
+            reason = "HEVC preparation failed"
             file, status = await self.runtime.videos.request(name, quality, codec)
-        return file, status, quality, codec, assignment, level
+        return file, status, quality, codec, assignment, level, reason
 
     async def get(self, request, device_id):
         entry = self.entry(request, device_id)
-        capability = request.headers.get("X-PowerBackdrop-Decoder", "avc")
-        if capability not in ("hevc1080p60", "hevc4k60"):
-            capability = "avc"
-        self.runtime.decoder_caps[device_id] = capability
+        info = requested_decoder(request.headers)
+        # Config entries are persisted by HA. Write only when capabilities change.
+        if entry.data.get("decoder_info") != info:
+            self.runtime.hass.config_entries.async_update_entry(entry, data={**entry.data, "decoder_info": info})
         name = entry.data.get(CONF_WALLPAPER, NONE)
         quality = effective_quality(entry.data.get(CONF_QUALITY, "auto"), entry.data[CONF_RESOLUTION])
         if not is_video(name) or quality == "static":
             return await super().get(request, device_id)
         # Device changes and errors never make clients synchronously encode.
         try:
-            file, status, actual, codec, assignment, level = await self.rendition(request, entry, name, quality)
+            file, status, actual, codec, assignment, level, reason = await self.rendition(request, entry, name, quality)
             if not file:
                 self.runtime.delivery[device_id] = {"wallpaper": name, "status": status,
-                    "checked_at": dt_util.utcnow().isoformat(), "quality": actual, "codec": codec, "fallback": level}
+                    "checked_at": dt_util.utcnow().isoformat(), "quality": actual, "codec": codec, "fallback": level, "codec_reason": reason}
                 return web.Response(status=202 if status == "processing" else 503,
                     headers={"Cache-Control": "no-store", "Retry-After": "5" if status == "processing" else "120"})
             sha = await self.runtime.hass.async_add_executor_job(digest, file)
@@ -231,7 +234,7 @@ class MediaView(WallpaperView):
         unchanged = request.headers.get("If-None-Match") == quoted
         self.runtime.delivery[device_id] = {"wallpaper": name, "status": "not_modified" if unchanged else "served",
             "checked_at": stamp, "retrieved_at": stamp, "served_at": stamp, "quality": actual, "codec": codec,
-            "kind": "video", "revision": sha, "fallback": level}
+            "kind": "video", "revision": sha, "fallback": level, "codec_reason": reason}
         headers = {"ETag": quoted, "X-PowerBackdrop-SHA256": sha,
                    "X-PowerBackdrop-Quality": actual, "X-PowerBackdrop-Codec": codec,
                    "X-PowerBackdrop-Assignment": assignment, "X-PowerBackdrop-Fallback": str(level),
@@ -253,7 +256,7 @@ class PosterView(MediaView):
         if not is_video(name) or quality == "static":
             return web.Response(status=409)
         try:
-            file, _, _, _, _, _ = await self.rendition(request, entry, name, quality)
+            file, _, _, _, _, _, _ = await self.rendition(request, entry, name, quality)
             if not file or await self.runtime.hass.async_add_executor_job(digest, file) != request.query.get("revision"):
                 return web.Response(status=409)
             image, _ = await self.runtime.image_job(jpeg_wallpaper, self.runtime.root, name, "1080p")
@@ -391,7 +394,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         runtime.entries.pop(device, None)
         runtime.delivery.pop(device, None)
         runtime.refresh_status.pop(device, None)
-        runtime.decoder_caps.pop(device, None)
         runtime.playback.pop(device, None)
     return True
 

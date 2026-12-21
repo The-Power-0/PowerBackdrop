@@ -14,12 +14,12 @@ from .const import CONF_DEVICE_ID, CONF_RESOLUTION, CONF_WALLPAPER, CONF_ADB_ENT
 from .launcher import LAUNCHERS
 from .library import upload_image, delete_image, image_metadata, thumbnail_jpeg
 from .video import (is_video, probe, safe_video, poster, MAX_VIDEO_BYTES, CONF_QUALITY,
-                    QUALITY_OPTIONS, QUALITY_LABELS, effective_quality, tool_available)
+                    QUALITY_OPTIONS, QUALITY_LABELS, effective_quality, tool_available, decoder_info)
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 BASE = "/api/powerbackdrop/manage"
 FRONTEND = "/powerbackdrop_assets"
-MODULE_URL = f"{FRONTEND}/panel.js?v=0.6.2b1"
+MODULE_URL = f"{FRONTEND}/panel.js?v=0.6.3b1"
 NO_STORE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 
 
@@ -113,9 +113,8 @@ class ManagerView(AdminView):
         if not isinstance(qualities, dict) or set(qualities) != ids or any(
                 not isinstance(v, str) or v not in QUALITY_OPTIONS for v in qualities.values()):
             raise ValueError("Choose a valid quality for every selected TV")
-        caps = getattr(self.runtime, "decoder_caps", {})
         return {e.data[CONF_DEVICE_ID]: {"quality": qualities[e.data[CONF_DEVICE_ID]],
-                "resolution": e.data[CONF_RESOLUTION], "decoder": caps.get(e.data[CONF_DEVICE_ID])}
+                "resolution": e.data[CONF_RESOLUTION], "decoder": decoder_info(e)["capability"]}
                 for e in entries}
 
     async def get(self, request):
@@ -135,6 +134,7 @@ class ManagerView(AdminView):
                 "quality": entry.data.get(CONF_QUALITY, "auto"),
                 "effective_quality": effective_quality(entry.data.get(CONF_QUALITY, "auto"), entry.data[CONF_RESOLUTION]),
                 "adb": bool(runtime.can_refresh(entry)), "adb_state": state.state if state else None,
+                "decoder_info": decoder_info(entry),
                 "delivery": runtime.delivery.get(id_, {}), "refresh": runtime.refresh_status.get(id_, {}),
                 "playback": getattr(runtime, "playback", {}).get(id_, {}),
             })

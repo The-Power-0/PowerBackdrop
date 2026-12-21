@@ -1,7 +1,7 @@
-# PowerBackdrop 0.6.2 Beta
+# PowerBackdrop 0.6.3 Beta
 
-- Skip recompression for compatible HEVC Main 8-bit wallpapers that already fit the selected resolution, FPS, decoder level, average bitrate and storage limits (including 4K60).
-- Lossless FFmpeg stream copy to a muted fast-start hvc1 MP4, with output validation and fallback to the existing encoder when needed. No change to original files or existing cache keys.
-- Dashboard reports Remuxing and Stream copied · no re-encode; the staged Transcode → Apply workflow remains unchanged.
-- A compatible HEVC source or existing cached rendition can be used without libx265. Unknown or AVC-only clients may still need an AVC rendition.
-- Real 4K60 HEVC packet-hash equality regression test, compatibility and existing transcoding checks. Physical device playback is not yet verified.
+- Prefer one HEVC rendition per known compatible TV, or provision HEVC first for an unreported device. No speculative duplicate AVC encoding.
+- Persist authenticated decoder capability, model and detection source in Home Assistant config entries; show these and the actual delivery choice/reason on every TV card.
+- Keep HEVC at 1080p on 1080p-only HEVC clients rather than selecting 4K AVC. Cap 4K AVC at 30 FPS, including missing/failed HEVC encoder fallback. Invalidate old playback-fallback assignments once.
+- Pair with PowerBackdrop Plugin 0.6.1 Beta and PowerLauncher 0.9.7 Beta or later. Refresh each TV once after upgrading so its new capability is recorded.
+- Existing cached renditions, lossless HEVC remuxing, assignments and preview/apply behavior are retained. Unreported or legacy devices may need another rendition on retrieval. Actual Fire TV playback still needs verification.

@@ -79,22 +79,53 @@ def hevc_available():
         return False
 
 
+DECODER_CAPABILITIES = ("avc", "hevc1080p60", "hevc4k60")
+
+
+def avc_safe_quality(quality):
+    # Fire TV 4K Plus guarantees AVC only through 4K30.
+    return "maximum" if PROFILES[quality][1] == 2160 and PROFILES[quality][2] > 30 else quality
+
+
 def playback_profile(quality, capability, fallback):
-    """Never exceed the saved quality, even when negotiating a fallback."""
+    """Prefer HEVC; never request a codec above its advertised limits."""
     w, h, fps, rate = PROFILES[quality]
-    hevc = capability in ("hevc1080p60", "hevc4k60") and (h <= 1080 or capability == "hevc4k60")
+    hevc = capability != "avc"  # unknown preparations provision HEVC first
     if fallback:
-        # Next lower common combinations: keep motion on high-FPS sources.
         if h == 2160:
             quality = "ultra" if fps >= 60 else "high" if fps >= 30 else "1080p_24"
         elif h == 1080:
-            quality = "720p_60" if fps >= 60 else "720p_30" if fps >= 30 else "balanced"
+            quality = "720p_60" if fps >= 60 else "720p_30" if fps >= 30 else "balanced" if fps > 15 else "ultra_low"
         elif h == 720:
             quality = "balanced" if fps > 24 else "performance" if fps > 15 else "ultra_low"
         if fallback >= 2:
             w, h, fps, rate = PROFILES[quality]
             quality = "high" if h >= 1080 and fps >= 30 else "balanced" if h >= 720 and fps >= 24 else "ultra_low"
-    return quality, "hevc" if hevc and fallback < 2 else "avc"
+    if hevc and fallback < 2:
+        if capability == "hevc1080p60" and PROFILES[quality][1] == 2160:
+            quality = FULL_HD_BY_FPS[PROFILES[quality][2]]
+        return quality, "hevc"
+    return avc_safe_quality(quality), "avc"
+
+
+def requested_decoder(headers):
+    capability = headers.get("X-PowerBackdrop-Decoder")
+    if capability not in DECODER_CAPABILITIES:
+        return {"capability": "avc", "source": "legacy", "model": ""}
+    model = headers.get("X-PowerBackdrop-Model", "")
+    if not re.fullmatch(r"[A-Za-z0-9_. -]{1,64}", model):
+        model = ""
+    source = headers.get("X-PowerBackdrop-Decoder-Source", "android")
+    if source not in ("android", "fire_tv_model"):
+        source = "android"
+    return {"capability": capability, "source": source, "model": model}
+
+
+def decoder_info(entry):
+    info = entry.data.get("decoder_info")
+    if isinstance(info, dict) and info.get("capability") in DECODER_CAPABILITIES:
+        return info
+    return {"capability": None, "source": "unreported", "model": ""}
 
 
 def tool_available():
@@ -374,8 +405,7 @@ def hevc_usable(root, source, quality, info=None):
 
 
 def preparation_plan(root, name, devices):
-    """One source and unique target rendition specs. An unknown client gets
-    both possible codecs, so its first retrieval cannot surprise the dashboard."""
+    """One preferred, deduplicated rendition per TV; no speculative AVC encode."""
     source = safe_video(root, name)
     info = probe(source)
     specs = {}
@@ -384,17 +414,13 @@ def preparation_plan(root, name, devices):
         if quality == "static":
             continue
         capability = device.get("decoder")
-        available = hevc_usable(root, source, quality, info)
-        if capability is None:
-            codecs = ("avc", "hevc") if available else ("avc",)
-        else:
-            _, codec = playback_profile(quality, capability, 0)
-            codecs = (codec if available else "avc",)
-        for codec in codecs:
-            key = rendition_key(source, quality, codec)
-            spec = specs.setdefault(key, {"key": key, "wallpaper": name, "quality": quality,
-                                         "codec": codec, "duration": info["duration"], "device_ids": []})
-            spec["device_ids"].append(id_)
+        quality, codec = playback_profile(quality, capability, 0)
+        if codec == "hevc" and not hevc_usable(root, source, quality, info):
+            quality, codec = avc_safe_quality(quality), "avc"
+        key = rendition_key(source, quality, codec)
+        spec = specs.setdefault(key, {"key": key, "wallpaper": name, "quality": quality,
+                                     "codec": codec, "duration": info["duration"], "device_ids": []})
+        spec["device_ids"].append(id_)
     if len(specs) > MAX_JOBS:
         raise ValueError("Choose fewer TV quality profiles (maximum 12 unique renditions)")
     return {"wallpaper": name, "source": rendition_key(source, "prepare"),

@@ -30,8 +30,10 @@ class QualityTests(unittest.TestCase):
     def test_negotiated_codec_and_fallback_are_bounded(self):
         self.assertEqual(playback_profile("4k_60", "hevc4k60", 0), ("4k_60", "hevc"))
         self.assertEqual(playback_profile("ultra", "hevc1080p60", 0), ("ultra", "hevc"))
-        self.assertEqual(playback_profile("4k_60", "hevc1080p60", 0), ("4k_60", "avc"))
+        self.assertEqual(playback_profile("4k_60", "hevc1080p60", 0), ("ultra", "hevc"))
         self.assertEqual(playback_profile("ultra", "avc", 0), ("ultra", "avc"))
+        self.assertEqual(playback_profile("4k_60", "avc", 0), ("maximum", "avc"))
+        self.assertEqual(playback_profile("4k_60", None, 0), ("4k_60", "hevc"))
         self.assertEqual(playback_profile("4k_60", "hevc4k60", 1), ("ultra", "hevc"))
         self.assertEqual(playback_profile("4k_60", "hevc4k60", 2), ("high", "avc"))
         for quality, (w,h,fps,bitrate) in PROFILES.items():

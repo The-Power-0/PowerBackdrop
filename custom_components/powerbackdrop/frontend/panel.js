@@ -91,7 +91,7 @@ class PowerBackdropPanel extends HTMLElement {
 
   build() {
     this.shadowRoot.innerHTML = `
-      <link rel="stylesheet" href="/powerbackdrop_assets/panel.css?v=0.6.2b1">
+      <link rel="stylesheet" href="/powerbackdrop_assets/panel.css?v=0.6.3b1">
       <header><ha-menu-button></ha-menu-button><ha-icon icon="mdi:wallpaper"></ha-icon><h1>PowerBackdrop</h1><span class="spacer"></span><button id="addDashboard">Add to dashboard</button><button id="sidebarToggle" hidden>Hide sidebar entry</button><button id="rescan">Rescan</button></header>
       <main>
         <div class="layout">
@@ -450,6 +450,10 @@ class PowerBackdropPanel extends HTMLElement {
       };
       updateHint();qualityRow.append(qualityHint);
       details.append(title,assigned,outcome,last,adb,qualityRow);
+      const decoder=device.decoder_info||{};
+      const caps={hevc4k60:"HEVC · 4K60",hevc1080p60:"HEVC · 1080p60",avc:"AVC only"};
+      details.append(el("div","Decoder: "+(caps[decoder.capability]||"Not reported · HEVC preferred")+(decoder.model?" · "+decoder.model:"")+(decoder.source==="fire_tv_model"?" · verified model profile":decoder.source==="legacy"?" · legacy client":""),"subtle"));
+      if(delivery.codec_reason) details.append(el("div","Codec choice: "+delivery.codec_reason,"subtle"));
       if(delivery.codec) details.append(el("div","Delivered: "+(qualities[delivery.quality]||delivery.quality)+" · "+delivery.codec.toUpperCase()+(delivery.fallback?" · fallback "+delivery.fallback:""),"subtle"));
       const perf=device.playback||{};
       if (perf.revision && perf.revision===delivery.revision && delivery.wallpaper===device.wallpaper) {
