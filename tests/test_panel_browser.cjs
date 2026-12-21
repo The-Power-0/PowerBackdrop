@@ -7,7 +7,7 @@ const path = require("node:path");
 const frontend = path.join(__dirname,"..","custom_components","powerbackdrop","frontend");
 const hostile = '<img src=x onerror=alert(1)>.png';
 const model = {images:[{name:"Winter.jpg",size:223410,revision:"1"},{name:"Mountain.png",size:1800000,revision:"2"},{name:hostile,size:4000,revision:"3"},{name:"Loop.mp4",size:4000000,revision:"4",kind:"video",duration:6,width:3840,height:2160}],
-  devices:[{id:"living",title:"Living Room",resolution:"4K",wallpaper:"Winter.jpg",adb:true,adb_state:"idle",delivery:{wallpaper:"Winter.jpg",retrieved_at:new Date().toISOString(),status:"served"}},
+  devices:[{id:"living",title:"Living Room",resolution:"4K",wallpaper:"Winter.jpg",adb:true,adb_state:"idle",decoder_info:{capability:"hevc4k60",source:"fire_tv_model",model:"AFTMA08C15"},delivery:{wallpaper:"Winter.jpg",retrieved_at:new Date().toISOString(),status:"served",codec:"hevc",codec_reason:"HEVC preferred",quality:"4k_60"}},
     {id:"game",title:"Game Room",resolution:"1080p",wallpaper:"(None)",adb:true,adb_state:"idle"},
     {id:"bedroom",title:"Bedroom",resolution:"1080p",wallpaper:"(None)",adb:false}], schedules:[],quality_options:{auto:"Automatic",static:"Static only",ultra_low:"480p / 15 FPS",performance:"720p / 15 FPS",
     balanced:"720p / 24 FPS","720p_30":"720p / 30 FPS","720p_45":"720p / 45 FPS","720p_60":"720p / 60 FPS",
@@ -63,6 +63,8 @@ async function main(){
     const page=await browser.newPage({viewport:{width:1380,height:900}});
     const errors=[];page.on("pageerror",e=>errors.push(e.message));page.on("dialog",d=>d.accept());
     await page.goto("http://127.0.0.1:"+server.address().port);
+    await page.getByText("Decoder: HEVC · 4K60 · AFTMA08C15 · verified model profile",{exact:true}).waitFor();
+    await page.getByText("Codec choice: HEVC preferred",{exact:true}).waitFor();
     await page.getByRole("button",{name:"Mountain.png",exact:true}).click();
     await page.getByRole("button",{name:"Apply to 3 TVs"}).click();
     await page.getByRole("status").filter({hasText:"Wallpaper and quality saved for 3 TVs"}).waitFor();

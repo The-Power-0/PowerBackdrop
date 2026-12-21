@@ -72,11 +72,11 @@ class PreparationTests(unittest.IsolatedAsyncioTestCase):
             await self.queue.verify_prepared(batch["id"],self.source.name,self.devices)
         self.assertEqual(self.queue.snapshot()["preparations"][0]["status"],"failed")
 
-    async def test_unknown_client_prepares_both_possible_codecs(self):
+    async def test_unknown_client_prepares_hevc_only(self):
         devices={"living":{"quality":"4k_60","resolution":"4K","decoder":None}}
         with patch.object(video,"hevc_available",return_value=True):
             plan=await asyncio.to_thread(video.preparation_plan,self.root,self.source.name,devices)
-        self.assertEqual({(s["quality"],s["codec"]) for s in plan["specs"].values()},{("4k_60","avc"),("4k_60","hevc")})
+        self.assertEqual({(s["quality"],s["codec"]) for s in plan["specs"].values()},{("4k_60","hevc")})
         devices["living"]["decoder"]="hevc4k60"
         with patch.object(video,"hevc_available",return_value=True):
             plan=await asyncio.to_thread(video.preparation_plan,self.root,self.source.name,devices)
