@@ -26,7 +26,7 @@ from .library import jpeg_wallpaper, scan_library, token_matches
 from .launcher import LAUNCHERS, refresh_command
 from .schedules import ScheduleManager
 from .video import (VideoQueue, is_video, probe, safe_video, digest, effective_quality,
-                    CONF_QUALITY, QUALITY_OPTIONS, tool_available, hevc_available, playback_profile, rendition_key)
+                    CONF_QUALITY, QUALITY_OPTIONS, tool_available, hevc_usable, playback_profile, rendition_key)
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SELECT, Platform.BUTTON]
@@ -197,7 +197,7 @@ class MediaView(WallpaperView):
         if request.headers.get("X-PowerBackdrop-Assignment") == assignment:
             level = {"1": 1, "2": 2}.get(request.headers.get("X-PowerBackdrop-Fallback"), 0)
         quality, codec = playback_profile(requested, capability, level)
-        if codec == "hevc" and not await self.runtime.hass.async_add_executor_job(hevc_available):
+        if codec == "hevc" and not await self.runtime.hass.async_add_executor_job(hevc_usable, self.runtime.root, source, quality):
             codec = "avc"
         file, status = await self.runtime.videos.request(name, quality, codec)
         if codec == "hevc" and status == "failed":

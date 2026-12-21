@@ -91,7 +91,7 @@ class PowerBackdropPanel extends HTMLElement {
 
   build() {
     this.shadowRoot.innerHTML = `
-      <link rel="stylesheet" href="/powerbackdrop_assets/panel.css?v=0.6.1b1">
+      <link rel="stylesheet" href="/powerbackdrop_assets/panel.css?v=0.6.2b1">
       <header><ha-menu-button></ha-menu-button><ha-icon icon="mdi:wallpaper"></ha-icon><h1>PowerBackdrop</h1><span class="spacer"></span><button id="addDashboard">Add to dashboard</button><button id="sidebarToggle" hidden>Hide sidebar entry</button><button id="rescan">Rescan</button></header>
       <main>
         <div class="layout">
@@ -405,12 +405,12 @@ class PowerBackdropPanel extends HTMLElement {
       const selected=batch?.jobs?.find(j=>j.key===job.key);
       const name=el("div",job.wallpaper,"encoding-name");
       const formats=(qualities[job.quality]||job.quality)+" · "+String(job.codec||"").toUpperCase();
-      head.append(name,el("span",labels[job.status]||job.status,"chip "+(job.status==="ready"?"good":job.status==="failed"?"warning":"")));
+      head.append(name,el("span",(job.status==="encoding"&&job.method==="copy"?"Remuxing":labels[job.status]||job.status),"chip "+(job.status==="ready"?"good":job.status==="failed"?"warning":"")));
       const detail=el("div",formats+(selected?" · "+selected.device_ids.map(id=>this.model.devices.find(d=>d.id===id)?.title||id).join(", "):""),"subtle");
       const progress=el("progress");progress.max=100;progress.value=Number(job.percent)||0;
       progress.setAttribute("aria-label",job.wallpaper+" "+formats+" encoding progress");
       const stat=el("div",undefined,"encoding-metrics");
-      stat.append(el("span",Math.round(progress.value*10)/10+"%"),el("span",job.status==="ready"?(job.cached?"Cached":"Validated"):job.status==="queued"?"Waiting":job.status==="validating"?"Checking output":
+      stat.append(el("span",Math.round(progress.value*10)/10+"%"),el("span",job.status==="ready"?(job.method==="copy"?"Stream copied · no re-encode":job.cached?"Cached":"Validated"):job.status==="queued"?"Waiting":job.status==="validating"?"Checking output":
         job.status==="encoding"?[job.duration?((job.encoded_seconds||0).toFixed(1)+" / "+job.duration+"s"):"",job.speed?job.speed+"×":"",job.fps?job.fps+" FPS":"",job.eta_seconds!=null?"ETA "+timeLeft(job.eta_seconds):""].filter(Boolean).join(" · "):""));
       row.append(head,detail,progress,stat);
       if(job.error)row.append(el("div",job.error,"warning subtle"));

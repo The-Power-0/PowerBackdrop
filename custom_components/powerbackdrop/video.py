@@ -136,7 +136,7 @@ def _probe(path, modified, size):
         raise ValueError("Video must be 1 byte to 256 MiB")
     output = _run("ffprobe", ["-v", "error", "-protocol_whitelist", "file,pipe",
         "-format_whitelist", FORMAT_WHITELIST, "-show_entries",
-        "format=duration:stream=codec_type,codec_name,profile,level,pix_fmt,width,height,avg_frame_rate,duration:stream_disposition=attached_pic",
+        "format=duration:stream=codec_type,codec_name,profile,level,pix_fmt,width,height,avg_frame_rate,r_frame_rate,duration,bit_rate,sample_aspect_ratio,field_order:stream_disposition=attached_pic:stream_tags=rotate:stream_side_data=rotation",
         "-of", "json", str(path)], 20)
     try:
         info = json.loads(output)
@@ -149,10 +149,26 @@ def _probe(path, modified, size):
         raise ValueError("Unsupported or damaged finite video") from exc
     if not (0 < duration <= MAX_DURATION and 0 < w <= 4096 and 0 < h <= 4096 and w*h <= 16_777_216):
         raise ValueError("Video must be at most 120 seconds and 4096×4096 (16 MP)")
-    if not 0 < fps <= 240:
+    valid_fps = 0 < fps <= 240
+    if not valid_fps:
         fps = 15.0
+    try:
+        nominal_fps = float(Fraction(stream.get("r_frame_rate", "0/1")))
+    except (ValueError, ZeroDivisionError, TypeError, OverflowError):
+        nominal_fps = 0
+    try:
+        bitrate = int(stream.get("bit_rate", 0))
+    except (ValueError, TypeError):
+        bitrate = 0
+    # Some containers (e.g. MKV) omit per-stream bitrate; use a conservative
+    # container-wide estimate instead of assuming the stream is inexpensive.
+    bitrate = bitrate if bitrate > 0 else math.ceil(size * 8 / duration)
     return {"duration": round(duration, 3), "width": w, "height": h, "fps": fps, "codec": stream.get("codec_name"), "profile": stream.get("profile"),
-            "level": stream.get("level"), "pixel_format": stream.get("pix_fmt")}
+            "level": stream.get("level"), "pixel_format": stream.get("pix_fmt"), "valid_fps": valid_fps,
+            "nominal_fps": nominal_fps, "bitrate": bitrate, "sar": stream.get("sample_aspect_ratio"),
+            "field_order": stream.get("field_order"),
+            "rotation": any(item.get("rotation", 0) not in (0, "0", None) for item in stream.get("side_data_list", []))
+                or stream.get("tags", {}).get("rotate", "0") != "0"}
 
 
 def safe_video(root, name):
@@ -322,18 +338,53 @@ def run_encoding(args, timeout, duration, report):
             proc.stdout.close()
 
 
+def bitrate_budget(quality, codec, duration):
+    _, h, _, rate = PROFILES[quality]
+    if codec == "hevc":
+        rate = min(rate, 12000 if h == 2160 else 4000 if h == 1080 else 2400)
+    return max(200, min(rate, int(MAX_RENDITION_BYTES * 8 * .88 / 1000 / max(duration, .001))))
+
+
+def hevc_copy_eligible(info, quality):
+    """Copy compatible Main/8-bit HEVC, not just any file bearing that label."""
+    w, h, fps, _ = PROFILES[quality]
+    return (
+        info["codec"] == "hevc" and info["profile"] == "Main"
+        and info["pixel_format"] == "yuv420p"
+        and 0 < (info.get("level") or 0) <= (153 if h == 2160 else 123)
+        and 0 < info["width"] <= w and 0 < info["height"] <= h
+        and info["width"] % 2 == 0 and info["height"] % 2 == 0
+        and info["valid_fps"] and 0 < info["fps"] <= fps + .01
+        and 0 < info["nominal_fps"] <= fps + .01
+        and info["sar"] in (None, "N/A", "1:1", "0:1")
+        and info["field_order"] in (None, "unknown", "progressive")
+        and not info["rotation"]
+        and 0 < info["bitrate"] <= bitrate_budget(quality, "hevc", info["duration"]) * 1000
+    )
+
+
+def hevc_usable(root, source, quality, info=None):
+    """An existing cache or compatible source also works without libx265."""
+    if hevc_available() or existing(root, rendition_key(source, quality, "hevc")):
+        return True
+    try:
+        return hevc_copy_eligible(info if info is not None else probe(source), quality)
+    except (ValueError, OSError):
+        return False
+
+
 def preparation_plan(root, name, devices):
     """One source and unique target rendition specs. An unknown client gets
     both possible codecs, so its first retrieval cannot surprise the dashboard."""
     source = safe_video(root, name)
     info = probe(source)
-    available = hevc_available()
     specs = {}
     for id_, device in sorted(devices.items()):
         quality = effective_quality(device["quality"], device["resolution"])
         if quality == "static":
             continue
         capability = device.get("decoder")
+        available = hevc_usable(root, source, quality, info)
         if capability is None:
             codecs = ("avc", "hevc") if available else ("avc",)
         else:
@@ -357,20 +408,48 @@ def encode(root, name, quality, key, codec="avc", report=None):
     if rendition_key(source, quality, codec) != key:
         raise ValueError("Video changed while queued")
     info = probe(source)
-    w, h, fps, rate = PROFILES[quality]
+    w, h, fps, _ = PROFILES[quality]
     fps = min(fps, info["fps"])
-    if codec == "hevc":
-        # Peak decode budget; CRF normally stays well below this on quiet scenes.
-        rate = min(rate, 12000 if h == 2160 else 4000 if h == 1080 else 2400)
-    elif codec != "avc":
+    if codec not in ("avc", "hevc"):
         raise ValueError("Unknown encoder")
-    # Keep every rendition safely inside the TV's cache, even for long clips.
-    rate = max(200, min(rate, int(MAX_RENDITION_BYTES * 8 * .88 / 1000 / info["duration"])))
+    rate = bitrate_budget(quality, codec, info["duration"])
     target = cache_dir(root) / (key + ".mp4")
     fd, scratch = tempfile.mkstemp(prefix=".encode-", suffix=".mp4", dir=target.parent)
     os.close(fd)
     temp = Path(scratch)
     try:
+        if codec == "hevc" and hevc_copy_eligible(info, quality):
+            try:
+                if report:
+                    report({"method": "copy", "status": "encoding"})
+                run_encoding(["-y", "-v", "error", "-nostdin", *_input(source),
+                    "-map", "0:V:0", "-an", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
+                    "-c:v", "copy", "-tag:v", "hvc1", "-movflags", "+faststart",
+                    "-f", "mp4", "-fs", str(MAX_RENDITION_BYTES), str(temp)], 120, info["duration"], report)
+                if report:
+                    report({"status": "validating", "percent": 99, "eta_seconds": None})
+                out = probe(temp)
+                if (not 0 < temp.stat().st_size < MAX_RENDITION_BYTES
+                        or not hevc_copy_eligible(out, quality)
+                        or (out["width"], out["height"]) != (info["width"], info["height"])
+                        or abs(out["fps"] - info["fps"]) > .01
+                        or abs(out["duration"] - info["duration"]) > max(.1, 2/fps)):
+                    raise ValueError("Copied video did not meet rendition requirements")
+            except (ValueError, OSError):
+                # A remux failure may be recoverable through the normal encoder.
+                # No invalid or partial output can reach the cache.
+                temp.unlink(missing_ok=True)
+                if not hevc_available():
+                    raise
+                _LOGGER.debug("HEVC stream copy not usable for %s; encoding instead", name)
+            else:
+                if rendition_key(source, quality, codec) != key:
+                    raise ValueError("Video changed during processing")
+                os.replace(temp, target)
+                prune(root, target)
+                return target
+        if report:
+            report({"method": "encode", "status": "encoding"})
         encoder = (["-c:v", "libx265", "-preset", "veryfast", "-crf", "23",
                     "-tag:v", "hvc1", "-x265-params",
                     "pools=2:frame-threads=1:ref=2:bframes=0:rc-lookahead=8:open-gop=0:log-level=error:"
@@ -525,6 +604,9 @@ class VideoQueue:
     def _progress(self, key, values):
         record = self.records.get(key)
         if record is not None and key in self.jobs:
+            if "method" in values and record.get("method") != values["method"]:
+                # A failed lossless remux can fall back to a fresh encode.
+                record.update(percent=0, encoded_seconds=0, fps=0, speed=0, eta_seconds=None)
             if "percent" in values:
                 values = {**values, "percent": max(record["percent"], values["percent"])}
             record.update(values)

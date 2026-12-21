@@ -9,6 +9,7 @@ from io import BytesIO
 import json
 import subprocess
 import shutil
+from unittest.mock import patch
 from PIL import Image
 
 base = Path(__file__).resolve().parents[1] / "custom_components" / "powerbackdrop"
@@ -16,7 +17,7 @@ package = types.ModuleType("powerbackdrop")
 package.__path__ = [str(base)]
 sys.modules.setdefault("powerbackdrop", package)
 from powerbackdrop.video import (effective_quality, safe_video, probe, encode, digest,
-                                 rendition_key, existing, tool_available, PROFILES, QUALITY_LABELS, QUALITY_OPTIONS, hevc_available, playback_profile)
+                                 rendition_key, existing, tool_available, PROFILES, QUALITY_LABELS, QUALITY_OPTIONS, hevc_available, playback_profile, hevc_copy_eligible, hevc_usable, preparation_plan)
 from powerbackdrop.library import scan_library, jpeg_wallpaper, image_metadata, thumbnail_jpeg
 
 class QualityTests(unittest.TestCase):
@@ -128,6 +129,49 @@ class VideoTests(unittest.TestCase):
                     self.assertEqual(stream[0]["codec_tag_string"],"hvc1")
                     self.assertEqual(stream[0]["has_b_frames"],0)
                     self.assertEqual(existing(root,key),target)
+
+    @unittest.skipUnless(hevc_available(), "Optional libx265 unavailable")
+    def test_compatible_4k60_hevc_remux_is_lossless_even_without_encoder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            source=root/"original.mp4"
+            subprocess.run(["ffmpeg","-v","error","-y","-f","lavfi","-i",
+                "color=c=blue:size=3840x2160:rate=60","-f","lavfi","-i","sine=frequency=440",
+                "-t","0.25","-c:v","libx265","-preset","ultrafast","-pix_fmt","yuv420p",
+                "-x265-params","pools=2:frame-threads=1:level-idc=5.1:log-level=error",
+                "-c:a","aac",str(source)],check=True)
+            original=probe(source)
+            self.assertTrue(hevc_copy_eligible(original,"4k_60"),original)
+            self.assertFalse(hevc_copy_eligible(original,"ultra"))
+            self.assertFalse(hevc_copy_eligible(original,"maximum"))
+            self.assertFalse(hevc_copy_eligible({**original,"profile":"Main 10","pixel_format":"yuv420p10le"},"4k_60"))
+            self.assertFalse(hevc_copy_eligible({**original,"bitrate":20_000_000},"4k_60"))
+            self.assertFalse(hevc_copy_eligible({**original,"rotation":True},"4k_60"))
+            self.assertFalse(hevc_copy_eligible({**original,"level":156},"4k_60"))
+            source_hash=digest(source)
+            reports=[]
+            with patch("powerbackdrop.video.hevc_available",return_value=False):
+                self.assertTrue(hevc_usable(root,source,"4k_60"))
+                self.assertFalse(hevc_usable(root,source,"ultra"))
+                plan=preparation_plan(root,source.name,{"living":{"quality":"4k_60","resolution":"4K","decoder":"hevc4k60"}})
+                self.assertEqual([item["codec"] for item in plan["specs"].values()],["hevc"])
+                key=rendition_key(source,"4k_60","hevc")
+                out=encode(root,source.name,"4k_60",key,"hevc",reports.append)
+            self.assertEqual([r["method"] for r in reports if "method" in r],["copy"])
+            self.assertEqual(digest(source),source_hash)
+            self.assertEqual(existing(root,key),out)
+            info=probe(out)
+            self.assertEqual((info["width"],info["height"],info["fps"]),(3840,2160,60))
+            streams=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_streams","-of","json",str(out)]))["streams"]
+            self.assertEqual(len(streams),1)
+            self.assertEqual(streams[0]["codec_tag_string"],"hvc1")
+            # Verify compressed video payloads, not just metadata: identical
+            # packet hashes establish that the source was not recompressed.
+            def packet_hashes(path):
+                packets=json.loads(subprocess.check_output(["ffprobe","-v","error","-select_streams","v:0",
+                    "-show_packets","-show_data_hash","sha256","-show_entries","packet=data_hash","-of","json",str(path)]))
+                return [p["data_hash"] for p in packets["packets"]]
+            self.assertEqual(packet_hashes(source),packet_hashes(out))
 
     def test_gif_and_invalid_sources(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -110,14 +110,16 @@ async function main(){
     assert.equal(model.devices[0].wallpaper,"Mountain.png");
     assert.equal(model.devices[0].quality,"auto");
     assert.equal(await page.locator("#apply").isDisabled(),true);
-    Object.assign(model.transcodes[0],{percent:52.5,encoded_seconds:3.15,speed:.5,fps:30,eta_seconds:6});
+    Object.assign(model.transcodes[0],{percent:52.5,encoded_seconds:3.15,speed:.5,fps:30,eta_seconds:6,method:"copy"});
     model.preparations[0].percent=52.5;
     await page.locator("#encodingJobs").getByText("52.5%",{exact:true}).waitFor();
     await page.locator("#encodingJobs").getByText(/ETA 6s/).waitFor();
+    await page.locator("#encodingJobs").getByText("Remuxing",{exact:true}).waitFor();
     Object.assign(model.transcodes[0],{percent:100,status:"ready",eta_seconds:null});
     Object.assign(model.preparations[0],{percent:100,status:"ready"});
     model.video_queue=0;
     await page.getByText("Ready to apply · all renditions validated",{exact:true}).waitFor();
+    await page.locator("#encodingJobs").getByText("Stream copied · no re-encode",{exact:true}).waitFor();
     await quality.selectOption("maximum");
     assert.equal(await page.locator("#apply").isDisabled(),true);
     await quality.selectOption("4k_60");

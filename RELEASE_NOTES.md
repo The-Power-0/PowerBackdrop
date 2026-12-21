@@ -1,7 +1,7 @@
-# PowerBackdrop 0.6.1 Beta
+# PowerBackdrop 0.6.2 Beta
 
-- Explicit prepare-then-apply dashboard workflow: select a video, TVs and staged quality per TV; Transcode generates matching negotiated renditions without updating assignments or sending ADB refreshes.
-- Live FFmpeg percentage, encoded duration, encoding FPS, speed and ETA, real queued/encoding/validation/ready/failed states, and aggregate readiness. Resume the latest preparation from the queue.
-- Deduplicated profile and codec preparation, cache reuse, bounded background work and lightweight progress polling. Apply verifies source and current cache before changing wallpaper and quality together.
-- Existing image, scheduling, legacy API and automatic video delivery paths remain. No PowerLauncher or plugin APK changes.
-- Encoding history and preparations are in memory; restart HA and transcode again to reuse completed caches. Physical-device playback behavior still depends on the existing launcher/decoder.
+- Skip recompression for compatible HEVC Main 8-bit wallpapers that already fit the selected resolution, FPS, decoder level, average bitrate and storage limits (including 4K60).
+- Lossless FFmpeg stream copy to a muted fast-start hvc1 MP4, with output validation and fallback to the existing encoder when needed. No change to original files or existing cache keys.
+- Dashboard reports Remuxing and Stream copied · no re-encode; the staged Transcode → Apply workflow remains unchanged.
+- A compatible HEVC source or existing cached rendition can be used without libx265. Unknown or AVC-only clients may still need an AVC rendition.
+- Real 4K60 HEVC packet-hash equality regression test, compatibility and existing transcoding checks. Physical device playback is not yet verified.
