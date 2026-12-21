@@ -26,7 +26,15 @@ jobs:
         with:
           python-version: '3.13'
       - run: pip install pillow aiohttp
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Ensure FFmpeg with AVC and HEVC encoders
+        run: |
+          set -euo pipefail
+          if command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null; then
+            encoders=$(ffmpeg -hide_banner -encoders 2>/dev/null)
+            if [[ "$encoders" == *libx264* && "$encoders" == *libx265* ]]; then exit 0; fi
+          fi
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y ffmpeg
       - run: ffmpeg -version && ffprobe -version
       - run: python -m unittest discover -s tests -v
       - run: python -m compileall -q custom_components
