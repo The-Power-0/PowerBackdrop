@@ -78,7 +78,7 @@ class PowerBackdropPanel extends HTMLElement {
 
   build() {
     this.shadowRoot.innerHTML = `
-      <link rel="stylesheet" href="/powerbackdrop_assets/panel.css?v=0.5.0b1">
+      <link rel="stylesheet" href="/powerbackdrop_assets/panel.css?v=0.5.1b1">
       <header><ha-menu-button></ha-menu-button><ha-icon icon="mdi:wallpaper"></ha-icon><h1>PowerBackdrop</h1><span class="spacer"></span><button id="addDashboard">Add to dashboard</button><button id="sidebarToggle" hidden>Hide sidebar entry</button><button id="rescan">Rescan</button></header>
       <main>
         <div class="layout">
@@ -218,7 +218,7 @@ class PowerBackdropPanel extends HTMLElement {
       if (!same(old.images,result.images) || !this.renderedGallery) {
         this.renderGallery(); this.renderPreview();
       }
-      if (!same(old.devices,result.devices) || !this.renderedDevices) this.renderDevices();
+      if (!same(old.devices,result.devices) || !same(old.quality_options,result.quality_options) || !this.renderedDevices) this.renderDevices();
       if (!same(old.schedules,result.schedules) || !this.renderedRules) this.renderRules();
       this.updateButtons();
   }
@@ -334,6 +334,7 @@ class PowerBackdropPanel extends HTMLElement {
   renderDevices() {
     const list=this.$("#devices"); list.replaceChildren(); this.renderedDevices=true;
     if(!this.model.devices.length) list.append(el("div","Add a PowerBackdrop TV in Settings → Devices & services.","empty"));
+    const qualities=this.model.quality_options||QUALITIES;
     for(const device of this.model.devices) {
       const row=el("div",undefined,"device"),check=el("input"); check.type="checkbox"; check.setAttribute("aria-label","Select "+device.title); check.checked=this.targets.has(device.id);
       check.onchange=()=>{if(check.checked)this.targets.add(device.id);else this.targets.delete(device.id);this.updateButtons();};
@@ -347,11 +348,11 @@ class PowerBackdropPanel extends HTMLElement {
       const adb=el("div",device.adb?("TV state: "+(device.adb_state||"unknown")+" · ADB configured"):"ADB not configured","row-text");
       if(refresh.status) adb.append(" · "+({requested:"refresh requested",failed:"refresh failed",unavailable:"refresh unavailable"}[refresh.status]||refresh.status)+" "+stamp(refresh.at));
       const quality=el("select"); quality.setAttribute("aria-label","Video quality for "+device.title);
-      for(const [key,name] of Object.entries(QUALITIES)){const option=el("option",name);option.value=key;quality.append(option);}
+      for(const [key,name] of Object.entries(qualities)){const option=el("option",name);option.value=key;quality.append(option);}
       quality.value=device.quality||"auto"; quality.disabled=this.busy;
       quality.onchange=()=>this.run(async()=>{await this.change("quality",{device_ids:[device.id],quality:quality.value});this.notice("Video quality saved for "+device.title);});
       const qualityRow=el("label",undefined,"field"); qualityRow.append("Video quality ",quality);
-      if(device.effective_quality) qualityRow.append(el("span","Effective: "+(QUALITIES[device.effective_quality]||device.effective_quality),"subtle"));
+      if(device.effective_quality) qualityRow.append(el("span","Effective limit: "+(qualities[device.effective_quality]||device.effective_quality),"subtle"));
       details.append(title,assigned,outcome,last,adb,qualityRow); row.append(check,details); list.append(row);
     }
     this.updateButtons();

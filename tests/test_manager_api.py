@@ -85,9 +85,9 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
             async_register_static_paths=AsyncMock(), register_view=Mock())))
         await async_register_manager(runtime)
         components.frontend.add_extra_js_url.assert_called_once_with(
-            runtime.hass, "/powerbackdrop_assets/panel.js?v=0.5.0b1")
+            runtime.hass, "/powerbackdrop_assets/panel.js?v=0.5.1b1")
         args = components.frontend.async_register_built_in_panel.call_args.kwargs
-        self.assertEqual(args["config"]["_panel_custom"]["module_url"], "/powerbackdrop_assets/panel.js?v=0.5.0b1")
+        self.assertEqual(args["config"]["_panel_custom"]["module_url"], "/powerbackdrop_assets/panel.js?v=0.5.1b1")
         self.assertTrue(args["require_admin"])
         self.assertEqual(runtime.hass.http.register_view.call_count, 3)
 
@@ -154,6 +154,18 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status,200)
         self.assertEqual(self.entry.data["video_quality"],"balanced")
         self.runtime.request_refresh.assert_awaited_once_with([self.entry],"powerlauncher")
+        self.runtime.request_refresh.reset_mock()
+        response=await view.post(request(self.admin,json.dumps({**good,"quality":"4k_60"}).encode()))
+        self.assertEqual(response.status,200)
+        self.assertEqual(self.entry.data["video_quality"],"4k_60")
+        response=await view.get(request(self.admin))
+        model=json.loads(response.text)
+        self.assertEqual(len(model["quality_options"]),16)
+        self.assertEqual(model["quality_options"]["4k_60"],"4K / 60 FPS (experimental)")
+        self.assertEqual(model["devices"][0]["effective_quality"],"ultra")
+        self.entry.data["resolution"]="4K"
+        response=await view.get(request(self.admin))
+        self.assertEqual(json.loads(response.text)["devices"][0]["effective_quality"],"4k_60")
 
     async def test_delete_protects_active_and_scheduled_wallpaper(self):
         view=ManagerView(self.runtime)

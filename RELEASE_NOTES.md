@@ -1,9 +1,10 @@
-## PowerBackdrop 0.5.0 Beta
+## PowerBackdrop 0.5.1 Beta — Expanded video quality
 
-- Central mixed image/video/GIF library, shared assignments, rotations, thumbnails and existing dashboard placement.
-- Low-priority server-side FFmpeg optimization inside Home Assistant; cached, muted H.264 MP4 renditions and JPEG posters.
-- Device-specific automatic and manual quality profiles with bounded encoding, storage and authenticated v2 delivery.
-- Existing v1 clients receive JPEG posters; no changes to existing device tokens, image assignments or dashboards.
-- No new Docker container, GPU requirement, streaming service or continuous encode.
+- Choose any of 12 resolution/frame-rate combinations in each TV's Home Assistant video quality selector: 720p, 1080p and 4K at 24, 30, 45 or 60 FPS.
+- Retains Automatic, Static only, 480p/15 FPS and 720p/15 FPS, existing saved profiles, cached renditions, library assignments, schedules and dashboard placement.
+- Profile options are defined on the server and exposed by the manager API; manual settings are scoped to the selected TV.
+- Resolution and FPS are maximums, never upscaled or interpolated. A 1080p-registered TV caps a 4K request at 1080p while preserving the selected FPS; the manager shows the effective limit.
+- 4K modes are experimental and have a bounded ten-minute encoding timeout. The existing single-job queue, 80 MiB rendition limit and 1 GiB cache remain in place.
+- Compatible with the existing PowerBackdrop Plugin 0.5.0 beta and PowerLauncher video wallpaper support. The plugin's on-device quality menu retains its existing presets.
 
-Install v0.5.0b1 through HACS, restart HA and refresh the dashboard. Check FFmpeg/ffprobe and libx264 inside HA. For video playback upgrade the plugin to 0.5.0 beta and PowerLauncher to 0.9.3 beta. Physical TV and live HA validation are still required.
+Update to v0.5.1b1 in HACS, restart Home Assistant, and refresh the browser/app. Select quality in PowerBackdrop under each TV. Actual 4K/45 and 4K/60 decoding and encoding performance still needs device/server testing.

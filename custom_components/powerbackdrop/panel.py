@@ -14,12 +14,12 @@ from .const import CONF_DEVICE_ID, CONF_RESOLUTION, CONF_WALLPAPER, CONF_ADB_ENT
 from .launcher import LAUNCHERS
 from .library import upload_image, delete_image, image_metadata, thumbnail_jpeg
 from .video import (is_video, probe, safe_video, poster, MAX_VIDEO_BYTES, CONF_QUALITY,
-                    QUALITY_OPTIONS, effective_quality, tool_available)
+                    QUALITY_OPTIONS, QUALITY_LABELS, effective_quality, tool_available)
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 BASE = "/api/powerbackdrop/manage"
 FRONTEND = "/powerbackdrop_assets"
-MODULE_URL = f"{FRONTEND}/panel.js?v=0.5.0b1"
+MODULE_URL = f"{FRONTEND}/panel.js?v=0.5.1b1"
 NO_STORE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 
 
@@ -123,6 +123,7 @@ class ManagerView(AdminView):
             "images": images, "devices": devices, "schedules": runtime.schedules.rules,
             "time_zone": runtime.hass.config.time_zone,
             "sidebar_hidden": self.sidebar.hidden if self.sidebar else False,
+            "quality_options": QUALITY_LABELS,
             "video_available": await runtime.hass.async_add_executor_job(tool_available),
             "video_queue": len(runtime.videos.jobs),
         })

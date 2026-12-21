@@ -16,7 +16,7 @@ package = types.ModuleType("powerbackdrop")
 package.__path__ = [str(base)]
 sys.modules.setdefault("powerbackdrop", package)
 from powerbackdrop.video import (effective_quality, safe_video, probe, encode, digest,
-                                 rendition_key, existing, tool_available)
+                                 rendition_key, existing, tool_available, PROFILES, QUALITY_LABELS, QUALITY_OPTIONS)
 from powerbackdrop.library import scan_library, jpeg_wallpaper, image_metadata, thumbnail_jpeg
 
 class QualityTests(unittest.TestCase):
@@ -25,6 +25,21 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(effective_quality("auto", "4K"), "high")
         self.assertEqual(effective_quality("maximum", "1080p"), "high")
         with self.assertRaises(ValueError): effective_quality("bogus", "4K")
+
+    def test_all_custom_combinations_and_legacy_settings(self):
+        expected={(h,fps) for h in (720,1080,2160) for fps in (24,30,45,60)}
+        actual={(height,fps) for _,height,fps,_ in PROFILES.values() if fps != 15}
+        self.assertEqual(actual,expected)
+        self.assertEqual(len(QUALITY_OPTIONS),16)
+        self.assertEqual(set(QUALITY_LABELS),set(QUALITY_OPTIONS))
+        for key,(w,h,fps,rate) in PROFILES.items():
+            self.assertEqual(effective_quality(key,"4K"),key)
+            effective=effective_quality(key,"1080p")
+            self.assertEqual(PROFILES[effective][1:3],(min(h,1080),fps))
+        self.assertEqual(PROFILES["balanced"],(1280,720,24,1500))
+        self.assertEqual(PROFILES["high"],(1920,1080,30,3000))
+        self.assertEqual(PROFILES["ultra"],(1920,1080,60,6000))
+        self.assertEqual(PROFILES["maximum"],(3840,2160,30,12000))
 
 @unittest.skipUnless(tool_available(), "FFmpeg required")
 class VideoTests(unittest.TestCase):
@@ -53,6 +68,28 @@ class VideoTests(unittest.TestCase):
             self.assertEqual(len(sha), 64)
             self.assertLessEqual(Image.open(BytesIO(thumbnail_jpeg(root, source.name))).width, 480)
             self.assertNotEqual(key, rendition_key(source, "performance"))
+
+    def test_custom_high_frame_rate_and_resolution(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            source=root/"short4k.mp4"
+            subprocess.run([shutil.which("ffmpeg"),"-v","error","-y","-f","lavfi",
+                "-i","testsrc2=size=3840x2160:rate=60","-t","0.4","-c:v","libx264",
+                "-preset","ultrafast","-threads","2",str(source)],check=True)
+            keys=set()
+            for quality,w,h,fps in (("720p_45",1280,720,45),("1080p_45",1920,1080,45),("4k_60",3840,2160,60)):
+                key=rendition_key(source,quality)
+                self.assertNotIn(key,keys)
+                keys.add(key)
+                out=encode(root,source.name,quality,key)
+                metadata=probe(out)
+                self.assertEqual((metadata["width"],metadata["height"],metadata["fps"]),(w,h,fps))
+                self.assertEqual(existing(root,key),out)
+            # High target limits never inflate low-frame-rate/low-resolution sources.
+            smaller=encode(root,source.name,"720p_30",rendition_key(source,"720p_30"))
+            out=encode(smaller.parent,smaller.name,"4k_60",rendition_key(smaller,"4k_60"))
+            metadata=probe(out)
+            self.assertEqual((metadata["width"],metadata["height"],metadata["fps"]),(1280,720,30))
 
     def test_gif_and_invalid_sources(self):
         with tempfile.TemporaryDirectory() as tmp:

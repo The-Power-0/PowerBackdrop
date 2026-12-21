@@ -21,10 +21,30 @@ MAX_RENDITION_BYTES = 80 * 1024 * 1024
 MAX_DURATION = 120
 CACHE_BYTES = 1024 * 1024 * 1024
 # width, height, maximum frames per second, peak video bitrate in kbps
-PROFILES = {"ultra_low": (854, 480, 15, 500), "performance": (1280, 720, 15, 1000),
-            "balanced": (1280, 720, 24, 1500), "high": (1920, 1080, 30, 3000),
-            "ultra": (1920, 1080, 60, 6000), "maximum": (3840, 2160, 30, 12000)}
-QUALITY_OPTIONS = ("auto", "static", *PROFILES)
+PROFILES = {
+    "ultra_low": (854, 480, 15, 500),
+    "performance": (1280, 720, 15, 1000),
+    "balanced": (1280, 720, 24, 1500),
+    "720p_30": (1280, 720, 30, 2000),
+    "720p_45": (1280, 720, 45, 3000),
+    "720p_60": (1280, 720, 60, 4000),
+    "1080p_24": (1920, 1080, 24, 2500),
+    "high": (1920, 1080, 30, 3000),
+    "1080p_45": (1920, 1080, 45, 4500),
+    "ultra": (1920, 1080, 60, 6000),
+    "4k_24": (3840, 2160, 24, 10000),
+    "maximum": (3840, 2160, 30, 12000),
+    "4k_45": (3840, 2160, 45, 16000),
+    "4k_60": (3840, 2160, 60, 20000),
+}
+# Existing profile identifiers remain stable for installed plugins, saved devices
+# and cached renditions. The UI is derived from the same authoritative profile table.
+QUALITY_LABELS = {"auto": "Automatic", "static": "Static only"}
+for _key, (_w, _h, _fps, _rate) in PROFILES.items():
+    QUALITY_LABELS[_key] = f"{'4K' if _h == 2160 else str(_h) + 'p'} / {_fps} FPS" + (
+        " (experimental)" if _h == 2160 else "")
+QUALITY_OPTIONS = tuple(QUALITY_LABELS)
+FULL_HD_BY_FPS = {24: "1080p_24", 30: "high", 45: "1080p_45", 60: "ultra"}
 CONF_QUALITY = "video_quality"
 FORMAT_WHITELIST = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,gif"
 
@@ -38,8 +58,9 @@ def effective_quality(quality, resolution):
         raise ValueError("Unknown video quality")
     if quality == "auto":
         return "high" if resolution == "4K" else "performance"
-    if quality == "maximum" and resolution != "4K":
-        return "high"
+    # Preserve the existing 4K hardware guard, retaining the selected FPS.
+    if quality in PROFILES and PROFILES[quality][1] == 2160 and resolution != "4K":
+        return FULL_HD_BY_FPS[PROFILES[quality][2]]
     return quality
 
 
@@ -192,7 +213,8 @@ def encode(root, name, quality, key):
             "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "23",
             "-maxrate", f"{rate}k", "-bufsize", f"{rate*2}k",
             "-pix_fmt", "yuv420p", "-profile:v", "main", "-g", str(max(1, round(fps*2))),
-            "-movflags", "+faststart", "-f", "mp4", "-fs", str(MAX_RENDITION_BYTES), str(temp)], 240)
+            "-movflags", "+faststart", "-f", "mp4", "-fs", str(MAX_RENDITION_BYTES), str(temp)],
+            600 if h == 2160 else 240)
         if not 0 < temp.stat().st_size < MAX_RENDITION_BYTES:
             raise ValueError("Optimized video exceeds cache limit")
         out = probe(temp)

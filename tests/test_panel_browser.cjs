@@ -9,7 +9,11 @@ const hostile = '<img src=x onerror=alert(1)>.png';
 const model = {images:[{name:"Winter.jpg",size:223410,revision:"1"},{name:"Mountain.png",size:1800000,revision:"2"},{name:hostile,size:4000,revision:"3"}],
   devices:[{id:"living",title:"Living Room",resolution:"4K",wallpaper:"Winter.jpg",adb:true,adb_state:"idle",delivery:{wallpaper:"Winter.jpg",retrieved_at:new Date().toISOString(),status:"served"}},
     {id:"game",title:"Game Room",resolution:"1080p",wallpaper:"(None)",adb:true,adb_state:"idle"},
-    {id:"bedroom",title:"Bedroom",resolution:"1080p",wallpaper:"(None)",adb:false}], schedules:[],sidebar_hidden:false,time_zone:"America/New_York"};
+    {id:"bedroom",title:"Bedroom",resolution:"1080p",wallpaper:"(None)",adb:false}], schedules:[],quality_options:{auto:"Automatic",static:"Static only",ultra_low:"480p / 15 FPS",performance:"720p / 15 FPS",
+    balanced:"720p / 24 FPS","720p_30":"720p / 30 FPS","720p_45":"720p / 45 FPS","720p_60":"720p / 60 FPS",
+    "1080p_24":"1080p / 24 FPS",high:"1080p / 30 FPS","1080p_45":"1080p / 45 FPS",ultra:"1080p / 60 FPS",
+    "4k_24":"4K / 24 FPS (experimental)",maximum:"4K / 30 FPS (experimental)","4k_45":"4K / 45 FPS (experimental)","4k_60":"4K / 60 FPS (experimental)"},
+    sidebar_hidden:false,time_zone:"America/New_York"};
 const calls=[];
 const server=http.createServer((req,res)=>{
   const url=new URL(req.url,"http://localhost");
@@ -82,10 +86,15 @@ async function main(){
     await page.waitForTimeout(100);
     const dimensions=await page.locator("powerbackdrop-panel").evaluate(e=>({width:e.clientWidth,scrollWidth:e.scrollWidth}));
     assert.ok(dimensions.scrollWidth<=dimensions.width+2,JSON.stringify(dimensions));
-    await page.getByRole("combobox",{name:"Video quality for Living Room"}).selectOption("high");
+    const quality = page.getByRole("combobox",{name:"Video quality for Living Room"});
+    assert.equal(await quality.locator("option").count(),16);
+    for(const resolution of ["720p","1080p","4K"]) for(const fps of [24,30,45,60]){
+      assert.ok((await quality.locator("option").allTextContents()).some(label=>label.startsWith(resolution+" / "+fps+" FPS")));
+    }
+    await quality.selectOption("4k_60");
     await page.getByRole("status").filter({hasText:"Video quality saved for Living Room"}).waitFor();
     assert.equal(calls.at(-1).action,"quality");
-    assert.equal(calls.at(-1).quality,"high");
+    assert.equal(calls.at(-1).quality,"4k_60");
     assert.deepEqual(calls.at(-1).device_ids,["living"]);
     // Placement uses HA's existing dashboard WS APIs and must preserve every
     // existing view/property. YAML and generated dashboards are not changed.
