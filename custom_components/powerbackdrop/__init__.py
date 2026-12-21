@@ -5,6 +5,8 @@ import asyncio
 from dataclasses import dataclass, field
 from pathlib import Path
 import logging
+import json
+import re
 
 from aiohttp import web
 import voluptuous as vol
@@ -24,7 +26,7 @@ from .library import jpeg_wallpaper, scan_library, token_matches
 from .launcher import LAUNCHERS, refresh_command
 from .schedules import ScheduleManager
 from .video import (VideoQueue, is_video, probe, safe_video, digest, effective_quality,
-                    CONF_QUALITY, QUALITY_OPTIONS, tool_available)
+                    CONF_QUALITY, QUALITY_OPTIONS, tool_available, hevc_available, playback_profile, rendition_key)
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SELECT, Platform.BUTTON]
@@ -40,6 +42,7 @@ class Runtime:
     image_slots: asyncio.Semaphore = field(default_factory=lambda: asyncio.Semaphore(2))
     delivery: dict[str, dict] = field(default_factory=dict)
     refresh_status: dict[str, dict] = field(default_factory=dict)
+    playback: dict[str, dict] = field(default_factory=dict)
     schedules: ScheduleManager = field(init=False)
     videos: VideoQueue = field(init=False)
 
@@ -109,12 +112,8 @@ class Runtime:
                     await self.image_job(jpeg_wallpaper, self.root, filename, resolution)
             except (ValueError, OSError) as exc:
                 raise HomeAssistantError(f"Invalid wallpaper: {exc}") from exc
-        if is_video(filename):
-            # Queue the requested renditions without blocking the assignment or UI.
-            for entry in entries:
-                quality = effective_quality(entry.data.get(CONF_QUALITY, "auto"), entry.data[CONF_RESOLUTION])
-                if quality != "static":
-                    await self.videos.request(filename, quality)
+        # The first device fetch negotiates its codec. Do not pre-encode an
+        # unused AVC rendition ahead of a hardware-capable HEVC client.
         if filename != NONE and filename not in self.names:
             await self.scan_locked()
         for entry in entries:
@@ -184,6 +183,25 @@ class MediaView(WallpaperView):
             raise web.HTTPUnauthorized(headers={"Cache-Control": "no-store"})
         return entry
 
+    async def rendition(self, request, entry, name, requested):
+        source = await self.runtime.hass.async_add_executor_job(safe_video, self.runtime.root, name)
+        assignment = await self.runtime.hass.async_add_executor_job(rendition_key, source, requested)
+        capability = request.headers.get("X-PowerBackdrop-Decoder", "avc")
+        if capability not in ("hevc1080p60", "hevc4k60"):
+            capability = "avc"
+        level = 0
+        # A stale downgrade must not affect a newly assigned source or quality.
+        if request.headers.get("X-PowerBackdrop-Assignment") == assignment:
+            level = {"1": 1, "2": 2}.get(request.headers.get("X-PowerBackdrop-Fallback"), 0)
+        quality, codec = playback_profile(requested, capability, level)
+        if codec == "hevc" and not await self.runtime.hass.async_add_executor_job(hevc_available):
+            codec = "avc"
+        file, status = await self.runtime.videos.request(name, quality, codec)
+        if codec == "hevc" and status == "failed":
+            codec = "avc"
+            file, status = await self.runtime.videos.request(name, quality, codec)
+        return file, status, quality, codec, assignment, level
+
     async def get(self, request, device_id):
         entry = self.entry(request, device_id)
         name = entry.data.get(CONF_WALLPAPER, NONE)
@@ -192,10 +210,10 @@ class MediaView(WallpaperView):
             return await super().get(request, device_id)
         # Device changes and errors never make clients synchronously encode.
         try:
-            file, status = await self.runtime.videos.request(name, quality)
+            file, status, actual, codec, assignment, level = await self.rendition(request, entry, name, quality)
             if not file:
                 self.runtime.delivery[device_id] = {"wallpaper": name, "status": status,
-                    "checked_at": dt_util.utcnow().isoformat(), "quality": quality}
+                    "checked_at": dt_util.utcnow().isoformat(), "quality": actual, "codec": codec, "fallback": level}
                 return web.Response(status=202 if status == "processing" else 503,
                     headers={"Cache-Control": "no-store", "Retry-After": "5" if status == "processing" else "120"})
             sha = await self.runtime.hass.async_add_executor_job(digest, file)
@@ -205,9 +223,12 @@ class MediaView(WallpaperView):
         quoted = f'"{sha}"'
         unchanged = request.headers.get("If-None-Match") == quoted
         self.runtime.delivery[device_id] = {"wallpaper": name, "status": "not_modified" if unchanged else "served",
-            "checked_at": stamp, "retrieved_at": stamp, "served_at": stamp, "quality": quality, "kind": "video"}
+            "checked_at": stamp, "retrieved_at": stamp, "served_at": stamp, "quality": actual, "codec": codec,
+            "kind": "video", "revision": sha, "fallback": level}
         headers = {"ETag": quoted, "X-PowerBackdrop-SHA256": sha,
-                   "X-PowerBackdrop-Quality": quality, "Cache-Control": "private, no-cache",
+                   "X-PowerBackdrop-Quality": actual, "X-PowerBackdrop-Codec": codec,
+                   "X-PowerBackdrop-Assignment": assignment, "X-PowerBackdrop-Fallback": str(level),
+                   "Cache-Control": "private, no-cache",
                    "X-Content-Type-Options": "nosniff", "Content-Type": "video/mp4"}
         if unchanged:
             return web.Response(status=304, headers=headers)
@@ -225,13 +246,54 @@ class PosterView(MediaView):
         if not is_video(name) or quality == "static":
             return web.Response(status=409)
         try:
-            file, _ = await self.runtime.videos.request(name, quality)
+            file, _, _, _, _, _ = await self.rendition(request, entry, name, quality)
             if not file or await self.runtime.hass.async_add_executor_job(digest, file) != request.query.get("revision"):
                 return web.Response(status=409)
             image, _ = await self.runtime.image_job(jpeg_wallpaper, self.runtime.root, name, "1080p")
         except (ValueError, OSError):
             return web.Response(status=404)
         return web.Response(body=image, content_type="image/jpeg", headers={"Cache-Control": "private, no-cache"})
+
+
+class PlaybackView(MediaView):
+    """Device-scoped, bounded diagnostic snapshots; never a playback command."""
+    url = "/api/powerbackdrop/v2/{device_id}/playback"
+    name = "api:powerbackdrop:playback"
+
+    async def post(self, request, device_id):
+        self.entry(request, device_id)
+        if request.content_length is None or not 0 < request.content_length <= 2048:
+            return web.Response(status=400)
+        try:
+            data = json.loads(await request.read())
+            revision = data["revision"]
+            if not isinstance(revision, str) or not re.fullmatch(r"[a-f0-9]{64}", revision):
+                raise ValueError()
+            if data.get("state") not in ("playing", "stopped", "failed"):
+                raise ValueError()
+            result = {"revision": revision, "state": data["state"]}
+            for key, limit in (("width", 4096), ("height", 4096), ("fps", 240),
+                               ("rendered", 100000000), ("dropped", 100000000),
+                               ("startup_ms", 120000), ("sample_ms", 86400000),
+                               ("cpu_ms", 86400000), ("memory_kb", 4000000),
+                               ("input_count", 1000000), ("input_avg_ms", 10000), ("input_max_ms", 10000)):
+                value = data.get(key)
+                if type(value) is not int or not 0 <= value <= limit:
+                    raise ValueError()
+                result[key] = value
+            for key in ("decoder", "reason"):
+                value = data.get(key, "")
+                if not isinstance(value, str) or len(value) > 160 or any(ord(c) < 32 for c in value):
+                    raise ValueError()
+                result[key] = value
+        except (ValueError, TypeError, KeyError):
+            return web.Response(status=400)
+        # Old snapshots are not shown as current when a newer rendition is served.
+        if self.runtime.delivery.get(device_id, {}).get("revision") != revision:
+            return web.Response(status=409)
+        result["at"] = dt_util.utcnow().isoformat()
+        self.runtime.playback[device_id] = result
+        return web.Response(status=204)
 
 
 class QualityView(MediaView):
@@ -267,6 +329,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     hass.http.register_view(MediaView(runtime))
     hass.http.register_view(PosterView(runtime))
     hass.http.register_view(QualityView(runtime))
+    hass.http.register_view(PlaybackView(runtime))
     await runtime.scan()
     runtime.schedules = ScheduleManager(runtime)
     await runtime.schedules.async_start()

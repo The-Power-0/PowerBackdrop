@@ -19,7 +19,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 BASE = "/api/powerbackdrop/manage"
 FRONTEND = "/powerbackdrop_assets"
-MODULE_URL = f"{FRONTEND}/panel.js?v=0.5.1b1"
+MODULE_URL = f"{FRONTEND}/panel.js?v=0.6.0b1"
 NO_STORE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 
 
@@ -118,6 +118,7 @@ class ManagerView(AdminView):
                 "effective_quality": effective_quality(entry.data.get(CONF_QUALITY, "auto"), entry.data[CONF_RESOLUTION]),
                 "adb": bool(runtime.can_refresh(entry)), "adb_state": state.state if state else None,
                 "delivery": runtime.delivery.get(id_, {}), "refresh": runtime.refresh_status.get(id_, {}),
+                "playback": getattr(runtime, "playback", {}).get(id_, {}),
             })
         return self.result({
             "images": images, "devices": devices, "schedules": runtime.schedules.rules,
