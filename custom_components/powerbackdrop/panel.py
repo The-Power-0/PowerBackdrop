@@ -10,12 +10,11 @@ from homeassistant.components.http import HomeAssistantView, StaticPathConfig
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.storage import Store
 
-from .const import CONF_DEVICE_ID, CONF_RESOLUTION, CONF_WALLPAPER, CONF_ADB_ENTITY, MAX_FILE_BYTES, NONE
+from .const import CONF_DEVICE_ID, CONF_RESOLUTION, CONF_WALLPAPER, CONF_ADB_ENTITY, MAX_FILE_BYTES, NONE, REFRESH_SIGNAL
 from .launcher import LAUNCHERS
 from .library import upload_image, delete_image, image_metadata, thumbnail_jpeg
 from .video import (is_video, probe, safe_video, poster, MAX_VIDEO_BYTES, CONF_QUALITY,
                     QUALITY_OPTIONS, effective_quality, tool_available)
-from . import REFRESH_SIGNAL
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 BASE = "/api/powerbackdrop/manage"

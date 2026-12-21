@@ -41,11 +41,13 @@ class FakeStore:
     async def async_save(self, value):
         self.values[self.key] = value
 storage.Store = FakeStore
+dispatcher = types.ModuleType("homeassistant.helpers.dispatcher")
+dispatcher.async_dispatcher_send = Mock()
 with patch.dict(sys.modules, {"homeassistant": types.ModuleType("homeassistant"),
                              "homeassistant.components": components, "homeassistant.components.http": http,
                              "homeassistant.exceptions": exceptions,
                              "homeassistant.helpers": types.ModuleType("homeassistant.helpers"),
-                             "homeassistant.helpers.storage": storage}):
+                             "homeassistant.helpers.storage": storage, "homeassistant.helpers.dispatcher": dispatcher}):
     from powerbackdrop.panel import ManagerView, UploadView, ThumbnailView, async_register_manager, SidebarPreference
 
 
@@ -70,9 +72,10 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
             "wallpaper":"Winter.png", "token":"SECRET-NOT-FOR-MANAGER", "adb_entity":"media_player.game"})
         hass = SimpleNamespace(async_add_executor_job=lambda fn,*args: asyncio.to_thread(fn,*args),
             states=SimpleNamespace(get=lambda _:None), config=SimpleNamespace(time_zone="America/New_York"),
-            config_entries=SimpleNamespace(async_entries=lambda _: [self.entry]))
+            config_entries=SimpleNamespace(async_entries=lambda _: [self.entry], async_update_entry=Mock(side_effect=lambda entry, data:setattr(entry,"data",data))))
         self.runtime = SimpleNamespace(hass=hass, root=self.root, entries={"game":self.entry},
             lock=asyncio.Lock(), delivery={}, refresh_status={}, schedules=SimpleNamespace(rules=[]),
+            videos=SimpleNamespace(jobs={}), request_refresh=AsyncMock(return_value=[]),
             can_refresh=lambda _:True, scan_locked=AsyncMock(), apply_locked=AsyncMock(return_value=[]),
             get_targets=lambda ids:[self.entry] if ids == ["game"] else (_ for _ in ()).throw(HAError("Unknown TV")))
         self.admin = SimpleNamespace(is_admin=True)
@@ -82,9 +85,9 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
             async_register_static_paths=AsyncMock(), register_view=Mock())))
         await async_register_manager(runtime)
         components.frontend.add_extra_js_url.assert_called_once_with(
-            runtime.hass, "/powerbackdrop_assets/panel.js?v=0.2.2b1")
+            runtime.hass, "/powerbackdrop_assets/panel.js?v=0.5.0b1")
         args = components.frontend.async_register_built_in_panel.call_args.kwargs
-        self.assertEqual(args["config"]["_panel_custom"]["module_url"], "/powerbackdrop_assets/panel.js?v=0.2.2b1")
+        self.assertEqual(args["config"]["_panel_custom"]["module_url"], "/powerbackdrop_assets/panel.js?v=0.5.0b1")
         self.assertTrue(args["require_admin"])
         self.assertEqual(runtime.hass.http.register_view.call_count, 3)
 
@@ -141,6 +144,17 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status,200)
         self.runtime.apply_locked.assert_awaited_once_with([self.entry],"Winter.png",True,"powerlauncher")
 
+    async def test_quality_is_device_scoped(self):
+        view=ManagerView(self.runtime)
+        bad={"action":"quality","device_ids":["game"],"quality":"invalid"}
+        response=await view.post(request(self.admin,json.dumps(bad).encode()))
+        self.assertEqual(response.status,400)
+        good={**bad,"quality":"balanced"}
+        response=await view.post(request(self.admin,json.dumps(good).encode()))
+        self.assertEqual(response.status,200)
+        self.assertEqual(self.entry.data["video_quality"],"balanced")
+        self.runtime.request_refresh.assert_awaited_once_with([self.entry],"powerlauncher")
+
     async def test_delete_protects_active_and_scheduled_wallpaper(self):
         view=ManagerView(self.runtime)
         (self.root / "Winter.png").write_bytes(b"test")
@@ -159,3 +173,4 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

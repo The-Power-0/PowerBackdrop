@@ -19,7 +19,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.util import dt as dt_util
 
 from .const import (API_PATH, CONF_ADB_ENTITY, CONF_DEVICE_ID, CONF_RESOLUTION, CONF_TOKEN,
-                    CONF_WALLPAPER, DOMAIN, HEADER_TOKEN, NONE)
+                    CONF_WALLPAPER, DOMAIN, HEADER_TOKEN, NONE, REFRESH_SIGNAL)
 from .library import jpeg_wallpaper, scan_library, token_matches
 from .launcher import LAUNCHERS, refresh_command
 from .schedules import ScheduleManager
@@ -28,7 +28,6 @@ from .video import (VideoQueue, is_video, probe, safe_video, digest, effective_q
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SELECT, Platform.BUTTON]
-REFRESH_SIGNAL = f"{DOMAIN}_updated"
 
 
 @dataclass
