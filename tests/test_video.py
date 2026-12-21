@@ -16,7 +16,7 @@ package = types.ModuleType("powerbackdrop")
 package.__path__ = [str(base)]
 sys.modules.setdefault("powerbackdrop", package)
 from powerbackdrop.video import (effective_quality, safe_video, probe, encode, digest,
-                                 rendition_key, existing, tool_available, PROFILES, QUALITY_LABELS, QUALITY_OPTIONS)
+                                 rendition_key, existing, tool_available, PROFILES, QUALITY_LABELS, QUALITY_OPTIONS, hevc_available, playback_profile)
 from powerbackdrop.library import scan_library, jpeg_wallpaper, image_metadata, thumbnail_jpeg
 
 class QualityTests(unittest.TestCase):
@@ -25,6 +25,21 @@ class QualityTests(unittest.TestCase):
         self.assertEqual(effective_quality("auto", "4K"), "high")
         self.assertEqual(effective_quality("maximum", "1080p"), "high")
         with self.assertRaises(ValueError): effective_quality("bogus", "4K")
+
+    def test_negotiated_codec_and_fallback_are_bounded(self):
+        self.assertEqual(playback_profile("4k_60", "hevc4k60", 0), ("4k_60", "hevc"))
+        self.assertEqual(playback_profile("ultra", "hevc1080p60", 0), ("ultra", "hevc"))
+        self.assertEqual(playback_profile("4k_60", "hevc1080p60", 0), ("4k_60", "avc"))
+        self.assertEqual(playback_profile("ultra", "avc", 0), ("ultra", "avc"))
+        self.assertEqual(playback_profile("4k_60", "hevc4k60", 1), ("ultra", "hevc"))
+        self.assertEqual(playback_profile("4k_60", "hevc4k60", 2), ("high", "avc"))
+        for quality, (w,h,fps,bitrate) in PROFILES.items():
+            previous=(w,h,fps)
+            for step in (1,2):
+                target,codec=playback_profile(quality,"hevc4k60",step)
+                nw,nh,nfps,_=PROFILES[target]
+                self.assertTrue(nw<=previous[0] and nh<=previous[1] and nfps<=previous[2],(quality,step,target))
+                previous=(nw,nh,nfps)
 
     def test_all_custom_combinations_and_legacy_settings(self):
         expected={(h,fps) for h in (720,1080,2160) for fps in (24,30,45,60)}
@@ -90,6 +105,29 @@ class VideoTests(unittest.TestCase):
             out=encode(smaller.parent,smaller.name,"4k_60",rendition_key(smaller,"4k_60"))
             metadata=probe(out)
             self.assertEqual((metadata["width"],metadata["height"],metadata["fps"]),(1280,720,30))
+
+    @unittest.skipUnless(hevc_available(), "Optional libx265 unavailable")
+    def test_real_optimized_60fps_profiles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            source=root/"snow4k.mp4"
+            subprocess.run(["ffmpeg","-v","error","-y","-f","lavfi",
+                "-i","testsrc2=size=3840x2160:rate=60","-t","0.5","-c:v","libx264",
+                "-preset","ultrafast","-threads","2",str(source)],check=True)
+            for quality,w,h,level in (("ultra",1920,1080,123),("4k_60",3840,2160,153)):
+                with self.subTest(quality=quality):
+                    key=rendition_key(source,quality,"hevc")
+                    self.assertNotEqual(key,rendition_key(source,quality))
+                    target=encode(root,source.name,quality,key,"hevc")
+                    info=probe(target)
+                    self.assertEqual((info["width"],info["height"],info["fps"]),(w,h,60))
+                    self.assertEqual((info["codec"],info["pixel_format"],info["profile"],info["level"]),
+                        ("hevc","yuv420p","Main",level))
+                    stream=json.loads(subprocess.check_output(["ffprobe","-v","error","-show_streams","-of","json",str(target)]))["streams"]
+                    self.assertEqual(len(stream),1)
+                    self.assertEqual(stream[0]["codec_tag_string"],"hvc1")
+                    self.assertEqual(stream[0]["has_b_frames"],0)
+                    self.assertEqual(existing(root,key),target)
 
     def test_gif_and_invalid_sources(self):
         with tempfile.TemporaryDirectory() as tmp:

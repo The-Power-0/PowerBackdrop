@@ -85,9 +85,9 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
             async_register_static_paths=AsyncMock(), register_view=Mock())))
         await async_register_manager(runtime)
         components.frontend.add_extra_js_url.assert_called_once_with(
-            runtime.hass, "/powerbackdrop_assets/panel.js?v=0.5.1b1")
+            runtime.hass, "/powerbackdrop_assets/panel.js?v=0.6.0b1")
         args = components.frontend.async_register_built_in_panel.call_args.kwargs
-        self.assertEqual(args["config"]["_panel_custom"]["module_url"], "/powerbackdrop_assets/panel.js?v=0.5.1b1")
+        self.assertEqual(args["config"]["_panel_custom"]["module_url"], "/powerbackdrop_assets/panel.js?v=0.6.0b1")
         self.assertTrue(args["require_admin"])
         self.assertEqual(runtime.hass.http.register_view.call_count, 3)
 

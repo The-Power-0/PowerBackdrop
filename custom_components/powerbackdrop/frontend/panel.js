@@ -353,7 +353,19 @@ class PowerBackdropPanel extends HTMLElement {
       quality.onchange=()=>this.run(async()=>{await this.change("quality",{device_ids:[device.id],quality:quality.value});this.notice("Video quality saved for "+device.title);});
       const qualityRow=el("label",undefined,"field"); qualityRow.append("Video quality ",quality);
       if(device.effective_quality) qualityRow.append(el("span","Effective limit: "+(qualities[device.effective_quality]||device.effective_quality),"subtle"));
-      details.append(title,assigned,outcome,last,adb,qualityRow); row.append(check,details); list.append(row);
+      details.append(title,assigned,outcome,last,adb,qualityRow);
+      if(delivery.codec) details.append(el("div","Delivered: "+(qualities[delivery.quality]||delivery.quality)+" · "+delivery.codec.toUpperCase()+(delivery.fallback?" · fallback "+delivery.fallback:""),"subtle"));
+      const perf=device.playback||{};
+      if (perf.revision && perf.revision===delivery.revision && delivery.wallpaper===device.wallpaper) {
+        const total=perf.rendered+perf.dropped, drop=total?((100*perf.dropped/total).toFixed(1)+"% dropped"):"No frames yet";
+        const measured=perf.sample_ms>0?(perf.rendered*1000/perf.sample_ms).toFixed(1)+" rendered FPS":"Measuring";
+        details.append(el("div","Playback report: "+perf.state+" · "+stamp(perf.at),"row-text"));
+        details.append(el("div",perf.width+" × "+perf.height+" · "+perf.fps+" source FPS · "+measured+" · "+drop,"subtle"));
+        details.append(el("div",(perf.decoder||"Decoder not initialized")+" · "+perf.startup_ms+" ms startup · "+Math.round(perf.memory_kb/1024)+" MB launcher PSS","subtle"));
+        if(perf.sample_ms>0) details.append(el("div",(100*perf.cpu_ms/(perf.sample_ms+perf.startup_ms)).toFixed(1)+"% launcher CPU (one-core scale)"+(perf.input_count?" · input dispatch avg "+perf.input_avg_ms+" ms, max "+perf.input_max_ms+" ms ("+perf.input_count+" keys)":" · no navigation samples"),"subtle"));
+        if(perf.reason) details.append(el("div",perf.reason,"warning"));
+      }
+      row.append(check,details); list.append(row);
     }
     this.updateButtons();
   }
