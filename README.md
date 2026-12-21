@@ -3,7 +3,7 @@
 
 [![Validate](https://github.com/The-Power-0/PowerBackdrop/actions/workflows/validate.yml/badge.svg)](https://github.com/The-Power-0/PowerBackdrop/actions/workflows/validate.yml)
 
-**0.2.1 Beta** · Independent Home Assistant custom integration for centralized wallpapers with [PowerBackdrop-Plugin](https://github.com/The-Power-0/PowerBackdrop-Plugin), a native PowerLauncher and Arc Launcher wallpaper provider.
+**0.2.2 Beta** · Independent Home Assistant custom integration for centralized wallpapers with [PowerBackdrop-Plugin](https://github.com/The-Power-0/PowerBackdrop-Plugin), a native PowerLauncher and Arc Launcher wallpaper provider.
 
 ## Features
 
@@ -28,12 +28,13 @@ If using a version of HA or HACS with prerelease filtering, enable beta/prerelea
 
 ## Use PowerBackdrop inside an existing dashboard
 
-PowerBackdrop can also run as a full-width tab on any existing editable Home Assistant dashboard. After upgrading to v0.2.1b1, restart HA and refresh your browser/app.
+PowerBackdrop can also run as a full-width tab on any existing editable Home Assistant dashboard. After upgrading to v0.2.2b1, restart HA and refresh your browser/app.
 
 1. Open the PowerBackdrop sidebar panel.
 2. Click **Add to dashboard** and choose an existing storage dashboard.
 3. Press **Add tab**, then follow the link to the new view. Existing views and dashboard settings remain unchanged.
-4. Optionally hide the standalone PowerBackdrop entry using Home Assistant's per-user sidebar customization. Both placements manage the same library, TVs and schedules.
+4. Optionally check **Hide standalone PowerBackdrop sidebar entry after adding tab** before adding the view. This is a global preference saved across restarts. Both placements manage the same library, TVs and schedules.
+5. The embedded card includes **Show sidebar entry** / **Hide sidebar entry** to restore or hide the standalone entry at any time. If the dashboard is removed, open `/powerbackdrop` directly as an administrator and restore it there.
 
 The card is loaded automatically by the integration. No HACS Lovelace resource or extra JavaScript file is required. For a manually managed YAML dashboard (or a placement of your choice), append the following view to its existing `views:` list:
 
@@ -50,7 +51,7 @@ The placement wizard does not convert generated dashboards, edit YAML dashboards
 
 ## Manage wallpapers
 
-After installing or updating to **0.2.1 Beta**, restart Home Assistant and refresh the browser/app. Open **PowerBackdrop** in the sidebar (administrators only).
+After installing or updating to **0.2.2 Beta**, restart Home Assistant and refresh the browser/app. Open **PowerBackdrop** in the sidebar (administrators only).
 
 1. **Upload images**: select multiple JPEG, PNG or WebP files, or drag and drop them. Each original is stored once on the HA server, and thumbnails are generated on demand. The panel never uploads images to separate TVs.
 2. Select an image in the gallery, choose one or more TVs, then press **Apply**. Immediate refresh defaults to PowerLauncher and requires the configured Android Debug Bridge media player. Auto detection and an experimental Arc command are available.

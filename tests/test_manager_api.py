@@ -28,13 +28,25 @@ http.HomeAssistantView = View
 http.StaticPathConfig = lambda url_path,path,cache_headers: SimpleNamespace(url_path=url_path,path=path,cache_headers=cache_headers)
 components = types.ModuleType("homeassistant.components")
 components.panel_custom = SimpleNamespace(async_register_panel=AsyncMock())
-components.frontend = SimpleNamespace(add_extra_js_url=Mock())
+components.frontend = SimpleNamespace(add_extra_js_url=Mock(), async_register_built_in_panel=Mock())
 exceptions = types.ModuleType("homeassistant.exceptions")
 exceptions.HomeAssistantError = HAError
+storage = types.ModuleType("homeassistant.helpers.storage")
+class FakeStore:
+    values = {}
+    def __init__(self, hass, version, key):
+        self.key = key
+    async def async_load(self):
+        return self.values.get(self.key)
+    async def async_save(self, value):
+        self.values[self.key] = value
+storage.Store = FakeStore
 with patch.dict(sys.modules, {"homeassistant": types.ModuleType("homeassistant"),
                              "homeassistant.components": components, "homeassistant.components.http": http,
-                             "homeassistant.exceptions": exceptions}):
-    from powerbackdrop.panel import ManagerView, UploadView, ThumbnailView, async_register_manager
+                             "homeassistant.exceptions": exceptions,
+                             "homeassistant.helpers": types.ModuleType("homeassistant.helpers"),
+                             "homeassistant.helpers.storage": storage}):
+    from powerbackdrop.panel import ManagerView, UploadView, ThumbnailView, async_register_manager, SidebarPreference
 
 
 def request(user=None, body=b"", query=None):
@@ -48,6 +60,9 @@ def request(user=None, body=b"", query=None):
 
 class ManagerTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        FakeStore.values.clear()
+        components.frontend.async_register_built_in_panel.reset_mock()
+        components.frontend.add_extra_js_url.reset_mock()
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
@@ -67,11 +82,37 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
             async_register_static_paths=AsyncMock(), register_view=Mock())))
         await async_register_manager(runtime)
         components.frontend.add_extra_js_url.assert_called_once_with(
-            runtime.hass, "/powerbackdrop_assets/panel.js?v=0.2.1b1")
-        args = components.panel_custom.async_register_panel.await_args.kwargs
-        self.assertEqual(args["module_url"], "/powerbackdrop_assets/panel.js?v=0.2.1b1")
+            runtime.hass, "/powerbackdrop_assets/panel.js?v=0.2.2b1")
+        args = components.frontend.async_register_built_in_panel.call_args.kwargs
+        self.assertEqual(args["config"]["_panel_custom"]["module_url"], "/powerbackdrop_assets/panel.js?v=0.2.2b1")
         self.assertTrue(args["require_admin"])
         self.assertEqual(runtime.hass.http.register_view.call_count, 3)
+
+    async def test_sidebar_visibility_persists_and_keeps_route(self):
+        sidebar=SidebarPreference(self.runtime.hass)
+        await sidebar.load()
+        self.assertFalse(sidebar.hidden)
+        view=ManagerView(self.runtime,sidebar)
+        for user in (None,SimpleNamespace(is_admin=False)):
+            with self.assertRaises(web.HTTPForbidden):
+                await view.post(request(user,b'{"action":"sidebar_visibility","hidden":true}'))
+        bad=await view.post(request(self.admin,b'{"action":"sidebar_visibility","hidden":"true"}'))
+        self.assertEqual(bad.status,400)
+        response=await view.post(request(self.admin,b'{"action":"sidebar_visibility","hidden":true}'))
+        self.assertEqual(json.loads(response.text),{"sidebar_hidden":True})
+        args=components.frontend.async_register_built_in_panel.call_args.kwargs
+        self.assertIsNone(args["sidebar_title"])
+        self.assertEqual(args["frontend_url_path"],"powerbackdrop")
+        self.assertTrue(args["require_admin"])
+        self.assertTrue(args["update"])
+        restarted=SidebarPreference(self.runtime.hass)
+        await restarted.load()
+        self.assertTrue(restarted.hidden)
+        restarted.register()
+        self.assertIsNone(components.frontend.async_register_built_in_panel.call_args.kwargs["sidebar_title"])
+        await restarted.set_hidden(False)
+        self.assertEqual(components.frontend.async_register_built_in_panel.call_args.kwargs["sidebar_title"],"PowerBackdrop")
+        self.assertFalse(FakeStore.values["powerbackdrop.sidebar"]["hidden"])
 
     async def test_all_management_endpoints_require_admin(self):
         for user in (None,SimpleNamespace(is_admin=False)):

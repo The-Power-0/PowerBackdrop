@@ -9,7 +9,7 @@ const hostile = '<img src=x onerror=alert(1)>.png';
 const model = {images:[{name:"Winter.jpg",size:223410,revision:"1"},{name:"Mountain.png",size:1800000,revision:"2"},{name:hostile,size:4000,revision:"3"}],
   devices:[{id:"living",title:"Living Room",resolution:"4K",wallpaper:"Winter.jpg",adb:true,adb_state:"idle",delivery:{wallpaper:"Winter.jpg",retrieved_at:new Date().toISOString(),status:"served"}},
     {id:"game",title:"Game Room",resolution:"1080p",wallpaper:"(None)",adb:true,adb_state:"idle"},
-    {id:"bedroom",title:"Bedroom",resolution:"1080p",wallpaper:"(None)",adb:false}], schedules:[],time_zone:"America/New_York"};
+    {id:"bedroom",title:"Bedroom",resolution:"1080p",wallpaper:"(None)",adb:false}], schedules:[],sidebar_hidden:false,time_zone:"America/New_York"};
 const calls=[];
 const server=http.createServer((req,res)=>{
   const url=new URL(req.url,"http://localhost");
@@ -31,7 +31,8 @@ const server=http.createServer((req,res)=>{
   else {
     let body="";req.on("data",d=>body+=d);req.on("end",()=>{
       const data=JSON.parse(body);calls.push(data);
-      if(data.action==="apply"||data.action==="refresh") {
+      if(data.action==="sidebar_visibility"){model.sidebar_hidden=data.hidden;json({sidebar_hidden:model.sidebar_hidden});}
+      else if(data.action==="apply"||data.action==="refresh") {
         const devices=model.devices.filter(d=>data.device_ids.includes(d.id));
         if(data.action==="apply") for(const d of devices)d.wallpaper=data.wallpaper;
         json({devices:devices.map(d=>({device_id:d.id,title:d.title,refresh:d.adb?"requested":"unavailable"}))});
@@ -113,8 +114,11 @@ async function main(){
     await page.getByRole("button",{name:"Add to dashboard"}).click();
     await page.locator("#dashboardSelect").selectOption("tv-control-beta");
     assert.equal(await page.locator("#dashboardSelect option[value='yaml-view']").count(),0);
+    await page.locator("#hideAfterPlacement").check();
     await page.getByRole("button",{name:"Add tab",exact:true}).click();
     await page.getByRole("status").filter({hasText:"PowerBackdrop tab added to TV Control Beta"}).waitFor();
+    assert.equal(model.sidebar_hidden,true);
+    assert.equal(calls.at(-1).action,"sidebar_visibility");
     const actual=await page.evaluate(()=>window.testDashboards["tv-control-beta"]);
     assert.deepEqual(actual,{...original,views:[...original.views,{title:"PowerBackdrop",path:"powerbackdrop",icon:"mdi:wallpaper",type:"panel",cards:[{type:"custom:powerbackdrop-card"}]}]});
     assert.equal(await page.getByRole("link",{name:"Open the new tab"}).getAttribute("href"),"/tv-control-beta/powerbackdrop");
@@ -151,6 +155,12 @@ async function main(){
     assert.equal(await page.locator("powerbackdrop-panel[embedded]").count(),1);
     assert.equal(await page.locator("#addDashboard").isVisible(),false);
     assert.equal(await page.locator("ha-menu-button").isVisible(),false);
+    await page.getByRole("button",{name:"Show sidebar entry"}).click();
+    await page.getByRole("status").filter({hasText:"Standalone sidebar entry restored"}).waitFor();
+    assert.equal(model.sidebar_hidden,false);
+    await page.getByRole("button",{name:"Hide sidebar entry"}).click();
+    await page.getByRole("status").filter({hasText:"Standalone sidebar entry hidden"}).waitFor();
+    assert.equal(model.sidebar_hidden,true);
     await page.setViewportSize({width:390,height:844});
     const cardDimensions=await page.locator("powerbackdrop-card").evaluate(e=>({width:e.clientWidth,scrollWidth:e.scrollWidth}));
     assert.ok(cardDimensions.scrollWidth<=cardDimensions.width+2,JSON.stringify(cardDimensions));

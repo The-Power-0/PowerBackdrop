@@ -1,9 +1,8 @@
-## PowerBackdrop 0.2.1 Beta
+## PowerBackdrop 0.2.2 Beta
 
-- Add PowerBackdrop as a full-width tab inside an existing Home Assistant dashboard: use **Add to dashboard** from the existing sidebar panel, then choose a storage dashboard.
-- The new `custom:powerbackdrop-card` is automatically registered by the integration, uses the same library/TVs/schedules, and can also be placed manually.
-- Dashboard configuration is fetched immediately before adding the tab. Existing views are preserved; duplicates, conflicting paths and generated dashboards are handled safely.
-- Retains the standalone sidebar panel; hide it via Home Assistant sidebar customization if desired.
-- Clarifies TV media-player state versus ADB configuration in the device cards.
+- The dashboard placement dialog can hide the standalone PowerBackdrop sidebar entry after creating or confirming the dashboard tab.
+- Embedded cards have a Show/Hide sidebar entry button. The preference is global, administrator-only and persists across HA restarts.
+- The standalone /powerbackdrop URL remains accessible to administrators for recovery even when hidden; no dashboard or stored data is deleted.
+- Existing dashboards, wallpaper assignments, schedules and TV APKs remain unchanged.
 
-**Upgrade:** install v0.2.1b1 from HACS, restart Home Assistant, refresh your browser/app. Existing configuration, tokens and wallpapers remain intact. No TV APK or dashboard resource update is needed. The panel and embedded card are administrator-only. Browser tests exercise simulated HA dashboard APIs; live dashboard validation remains pending.
+Upgrade via HACS to v0.2.2b1, restart HA, then refresh your browser. Browser and backend tests exercise the visibility workflow with simulated HA boundaries; live HA verification is pending.

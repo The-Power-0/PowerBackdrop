@@ -3,9 +3,10 @@ from pathlib import Path
 import json
 
 from aiohttp import web
-from homeassistant.components import frontend, panel_custom
+from homeassistant.components import frontend
 from homeassistant.components.http import HomeAssistantView, StaticPathConfig
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.storage import Store
 
 from .const import CONF_DEVICE_ID, CONF_RESOLUTION, CONF_WALLPAPER, CONF_ADB_ENTITY, MAX_FILE_BYTES, NONE
 from .launcher import LAUNCHERS
@@ -13,7 +14,42 @@ from .library import upload_image, delete_image, image_metadata, thumbnail_jpeg
 
 BASE = "/api/powerbackdrop/manage"
 FRONTEND = "/powerbackdrop_assets"
+MODULE_URL = f"{FRONTEND}/panel.js?v=0.2.2b1"
 NO_STORE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+
+
+class SidebarPreference:
+    """Persist a global sidebar preference without removing the recovery URL."""
+
+    def __init__(self, hass):
+        self.hass = hass
+        self.store = Store(hass, 1, "powerbackdrop.sidebar")
+        self.hidden = False
+
+    async def load(self):
+        data = await self.store.async_load()
+        self.hidden = bool(data and data.get("hidden") is True)
+
+    def register(self, *, update=False):
+        # A title-less custom panel remains routable at /powerbackdrop but is
+        # excluded from HA's sidebar. update=True replaces only our own panel.
+        frontend.async_register_built_in_panel(
+            self.hass, component_name="custom", frontend_url_path="powerbackdrop",
+            sidebar_title=None if self.hidden else "PowerBackdrop",
+            sidebar_icon=None if self.hidden else "mdi:wallpaper",
+            config={"_panel_custom": {"name": "powerbackdrop-panel", "module_url": MODULE_URL,
+                                      "embed_iframe": False, "trust_external": False}},
+            require_admin=True, config_panel_domain="powerbackdrop", update=update,
+        )
+
+    async def set_hidden(self, hidden):
+        if type(hidden) is not bool:
+            raise ValueError("Invalid sidebar visibility")
+        if self.hidden == hidden:
+            return
+        await self.store.async_save({"hidden": hidden})
+        self.hidden = hidden
+        self.register(update=True)
 
 
 async def async_register_manager(runtime):
@@ -24,19 +60,15 @@ async def async_register_manager(runtime):
         StaticPathConfig(f"{FRONTEND}/panel.js", str(Path(__file__).parent / "frontend" / "panel.js"), False),
         StaticPathConfig(f"{FRONTEND}/panel.css", str(Path(__file__).parent / "frontend" / "panel.css"), False),
     ])
-    hass.http.register_view(ManagerView(runtime))
+    sidebar = SidebarPreference(hass)
+    await sidebar.load()
+    hass.http.register_view(ManagerView(runtime, sidebar))
     hass.http.register_view(UploadView(runtime))
     hass.http.register_view(ThumbnailView(runtime))
     # Home Assistant loads the same versioned ES module for Lovelace and the
     # custom panel, so the card works without a HACS dashboard resource entry.
-    module_url = f"{FRONTEND}/panel.js?v=0.2.1b1"
-    frontend.add_extra_js_url(hass, module_url)
-    await panel_custom.async_register_panel(
-        hass, frontend_url_path="powerbackdrop", webcomponent_name="powerbackdrop-panel",
-        sidebar_title="PowerBackdrop", sidebar_icon="mdi:wallpaper",
-        module_url=module_url, require_admin=True,
-        config_panel_domain="powerbackdrop",
-    )
+    frontend.add_extra_js_url(hass, MODULE_URL)
+    sidebar.register()
 
 
 class AdminView(HomeAssistantView):
@@ -62,6 +94,10 @@ class ManagerView(AdminView):
     url = BASE
     name = "api:powerbackdrop:manage"
 
+    def __init__(self, runtime, sidebar=None):
+        super().__init__(runtime)
+        self.sidebar = sidebar
+
     async def get(self, request):
         self.require_admin(request)
         runtime = self.runtime
@@ -79,6 +115,7 @@ class ManagerView(AdminView):
         return self.result({
             "images": images, "devices": devices, "schedules": runtime.schedules.rules,
             "time_zone": runtime.hass.config.time_zone,
+            "sidebar_hidden": self.sidebar.hidden if self.sidebar else False,
         })
 
     async def post(self, request):
@@ -96,6 +133,11 @@ class ManagerView(AdminView):
                 raise ValueError("Invalid management request")
             action = data.get("action")
             async with runtime.lock:
+                if action == "sidebar_visibility":
+                    if self.sidebar is None:
+                        raise ValueError("Sidebar preferences unavailable")
+                    await self.sidebar.set_hidden(data.get("hidden"))
+                    return self.result({"sidebar_hidden": self.sidebar.hidden})
                 if action == "rescan":
                     await runtime.scan_locked()
                     return self.result({"ok": True})

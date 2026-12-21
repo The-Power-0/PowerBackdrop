@@ -76,8 +76,8 @@ class PowerBackdropPanel extends HTMLElement {
 
   build() {
     this.shadowRoot.innerHTML = `
-      <link rel="stylesheet" href="/powerbackdrop_assets/panel.css?v=0.2.1b1">
-      <header><ha-menu-button></ha-menu-button><ha-icon icon="mdi:wallpaper"></ha-icon><h1>PowerBackdrop</h1><span class="spacer"></span><button id="addDashboard">Add to dashboard</button><button id="rescan">Rescan</button></header>
+      <link rel="stylesheet" href="/powerbackdrop_assets/panel.css?v=0.2.2b1">
+      <header><ha-menu-button></ha-menu-button><ha-icon icon="mdi:wallpaper"></ha-icon><h1>PowerBackdrop</h1><span class="spacer"></span><button id="addDashboard">Add to dashboard</button><button id="sidebarToggle" hidden>Hide sidebar entry</button><button id="rescan">Rescan</button></header>
       <main>
         <div class="layout">
           <section class="card">
@@ -110,6 +110,7 @@ class PowerBackdropPanel extends HTMLElement {
           <h2>Add PowerBackdrop to a dashboard</h2>
           <label class="field">Existing dashboard<select id="dashboardSelect" required></select></label>
           <div class="subtle">Adds one full-width PowerBackdrop tab to the selected dashboard. Existing tabs and cards are left unchanged. Only editable storage dashboards are listed.</div>
+          <div class="checks"><label><input type="checkbox" id="hideAfterPlacement"> Hide standalone PowerBackdrop sidebar entry after adding tab (all users)</label></div>
           <div id="placementError" role="alert" class="warning" hidden></div>
           <div class="toolbar"><button id="cancelPlacement" type="button">Cancel</button><button id="savePlacement" class="primary" type="submit" disabled>Add tab</button></div>
         </form></dialog>
@@ -145,6 +146,12 @@ class PowerBackdropPanel extends HTMLElement {
     this.$("#next").onclick = () => { this.page++; this.renderGallery(); };
     this.$("#rescan").onclick = () => this.run(async () => { await this.change("rescan"); this.notice("Library refreshed."); });
     this.$("#addDashboard").onclick = () => this.openPlacement();
+    this.$("#sidebarToggle").onclick = () => this.run(async()=>{
+      const hidden=!this.model.sidebar_hidden;
+      await this.change("sidebar_visibility",{hidden});
+      this.model.sidebar_hidden=hidden;
+      this.notice(hidden?"Standalone sidebar entry hidden.":"Standalone sidebar entry restored.");
+    });
     this.$("#cancelPlacement").onclick = () => this.$("#placement").close();
     this.$("#placementForm").onsubmit = e => { e.preventDefault(); this.savePlacement(); };
     this.$("#all").onclick = () => { this.targets = new Set(this.model.devices.map(d => d.id)); this.renderDevices(); };
@@ -342,6 +349,11 @@ class PowerBackdropPanel extends HTMLElement {
   updateButtons() {
     if (!this.menu) return;
     const count=this.targets.size;
+    const toggle=this.$("#sidebarToggle");
+    const known=typeof this.model.sidebar_hidden==="boolean";
+    toggle.hidden=!known||(!this.hasAttribute("embedded")&&!this.model.sidebar_hidden);
+    toggle.textContent=this.model.sidebar_hidden?"Show sidebar entry":"Hide sidebar entry";
+    toggle.disabled=this.busy;
     this.$("#apply").disabled=this.busy||!this.selected||!count;
     this.$("#apply").textContent=count?"Apply to "+count+" TV"+(count===1?"":"s"):"Apply to selected TVs";
     this.$("#refresh").disabled=this.busy||!count;
@@ -355,6 +367,7 @@ class PowerBackdropPanel extends HTMLElement {
     const error=this.$("#placementError"), save=this.$("#savePlacement");
     select.replaceChildren(); error.hidden=true; save.disabled=true;
     this.dashboards=[];
+    this.$("#hideAfterPlacement").checked=false;
     dialog.showModal();
     try {
       if (!this._hass?.callWS) throw new Error("Dashboard management is not available in this Home Assistant session.");
@@ -384,8 +397,21 @@ class PowerBackdropPanel extends HTMLElement {
       const latest=await this._hass.callWS({type:"lovelace/config",url_path:dashboard.url_path,force:true});
       const result=addWallpaperView(latest);
       if(result.added) await this._hass.callWS({type:"lovelace/config/save",url_path:dashboard.url_path,config:result.config});
+      let message=result.added?"PowerBackdrop tab added to "+(dashboard.title||dashboard.url_path)+".":"PowerBackdrop is already installed in "+(dashboard.title||dashboard.url_path)+".";
+      let failed=false;
+      if(this.$("#hideAfterPlacement").checked) {
+        try {
+          await this.change("sidebar_visibility",{hidden:true});
+          this.model.sidebar_hidden=true;
+          message+=" Standalone sidebar entry hidden.";
+        } catch(e) {
+          failed=true;
+          message+=" The tab exists, but hiding the sidebar entry failed: "+(e.message||String(e));
+        }
+      }
       this.$("#placement").close();
-      this.notice(result.added?"PowerBackdrop tab added to "+(dashboard.title||dashboard.url_path)+".":"PowerBackdrop is already installed in "+(dashboard.title||dashboard.url_path)+".");
+      this.notice(message,failed);
+      this.updateButtons();
       const link=el("a","Open the new tab");
       link.href="/"+encodeURIComponent(dashboard.url_path)+"/"+VIEW_PATH;
       this.$("#status").append(" ",link);
