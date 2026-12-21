@@ -11,6 +11,7 @@ import secrets
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .const import MAX_FILE_BYTES, RESOLUTIONS
+from .video import is_video, safe_video, poster, probe
 
 IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 DEVICE_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\Z")
@@ -48,7 +49,7 @@ def scan_library(root: Path) -> list[str]:
     results = []
     for path in root.iterdir():
         try:
-            safe_image(root, path.name)
+            (safe_video if is_video(path.name) else safe_image)(root, path.name)
         except (ValueError, OSError):
             continue
         results.append(path.name)
@@ -57,6 +58,9 @@ def scan_library(root: Path) -> list[str]:
 
 def jpeg_wallpaper(root: Path, name: str, resolution: str) -> tuple[bytes, str]:
     """Validate and cap image dimensions; strip EXIF and encode JPEG."""
+    if is_video(name):
+        data = poster(safe_video(root, name), RESOLUTIONS[resolution])
+        return data, hashlib.sha256(data).hexdigest()
     path = safe_image(root, name)
     stat = path.stat()
     return _encode_cached(path, resolution, stat.st_mtime_ns, stat.st_size)
@@ -136,6 +140,9 @@ def upload_image(root: Path, name: str, content: bytes) -> None:
 
 
 def delete_image(root: Path, name: str) -> None:
+    if is_video(name):
+        safe_video(root, name).unlink()
+        return
     validate_upload_name(name)
     safe_image(root, name).unlink()
     _encode_cached.cache_clear()
@@ -147,14 +154,23 @@ def image_metadata(root: Path) -> list[dict]:
     result = []
     for name in scan_library(root):
         try:
-            stat = safe_image(root, name).stat()
+            path = (safe_video if is_video(name) else safe_image)(root, name)
+            stat = path.stat()
         except (ValueError, OSError):
             continue
-        result.append({"name": name, "size": stat.st_size, "revision": str(stat.st_mtime_ns)})
+        item = {"name": name, "size": stat.st_size, "revision": str(stat.st_mtime_ns), "kind": "video" if is_video(name) else "image"}
+        if is_video(name):
+            try:
+                item.update(probe(path))
+            except ValueError:
+                item["invalid"] = True
+        result.append(item)
     return result
 
 
 def thumbnail_jpeg(root: Path, name: str, preview: bool = False) -> bytes:
+    if is_video(name):
+        return poster(safe_video(root, name), (1280, 720) if preview else (480, 270))
     path = safe_image(root, name)
     stat = path.stat()
     return _thumbnail_cached(path, stat.st_mtime_ns, stat.st_size, preview)
@@ -179,3 +195,4 @@ def _thumbnail_cached(path: Path, modified_ns: int, size: int, preview: bool) ->
             return output.getvalue()
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
         raise ValueError("Invalid image") from exc
+

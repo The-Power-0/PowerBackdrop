@@ -1,8 +1,9 @@
-## PowerBackdrop 0.2.2 Beta
+## PowerBackdrop 0.5.0 Beta
 
-- The dashboard placement dialog can hide the standalone PowerBackdrop sidebar entry after creating or confirming the dashboard tab.
-- Embedded cards have a Show/Hide sidebar entry button. The preference is global, administrator-only and persists across HA restarts.
-- The standalone /powerbackdrop URL remains accessible to administrators for recovery even when hidden; no dashboard or stored data is deleted.
-- Existing dashboards, wallpaper assignments, schedules and TV APKs remain unchanged.
+- Central mixed image/video/GIF library, shared assignments, rotations, thumbnails and existing dashboard placement.
+- Low-priority server-side FFmpeg optimization inside Home Assistant; cached, muted H.264 MP4 renditions and JPEG posters.
+- Device-specific automatic and manual quality profiles with bounded encoding, storage and authenticated v2 delivery.
+- Existing v1 clients receive JPEG posters; no changes to existing device tokens, image assignments or dashboards.
+- No new Docker container, GPU requirement, streaming service or continuous encode.
 
-Upgrade via HACS to v0.2.2b1, restart HA, then refresh your browser. Browser and backend tests exercise the visibility workflow with simulated HA boundaries; live HA verification is pending.
+Install v0.5.0b1 through HACS, restart HA and refresh the dashboard. Check FFmpeg/ffprobe and libx264 inside HA. For video playback upgrade the plugin to 0.5.0 beta and PowerLauncher to 0.9.3 beta. Physical TV and live HA validation are still required.

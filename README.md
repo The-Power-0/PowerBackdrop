@@ -3,11 +3,11 @@
 
 [![Validate](https://github.com/The-Power-0/PowerBackdrop/actions/workflows/validate.yml/badge.svg)](https://github.com/The-Power-0/PowerBackdrop/actions/workflows/validate.yml)
 
-**0.2.2 Beta** · Independent Home Assistant custom integration for centralized wallpapers with [PowerBackdrop-Plugin](https://github.com/The-Power-0/PowerBackdrop-Plugin), a native PowerLauncher and Arc Launcher wallpaper provider.
+**0.5.0 Beta** · Independent Home Assistant custom integration for centralized wallpapers with [PowerBackdrop-Plugin](https://github.com/The-Power-0/PowerBackdrop-Plugin), a native PowerLauncher and Arc Launcher wallpaper provider.
 
 ## Features
 
-- **PowerBackdrop sidebar panel**: upload, preview, search, delete, assign and schedule images directly in Home Assistant.
+- **PowerBackdrop sidebar panel**: upload, preview, search, delete, assign and schedule images and videos directly in Home Assistant.
 - One shared local media folder; independent wallpaper selection per TV.
 - Daily and interval rotations, ordered image playlists and optional recurring seasonal date ranges.
 - Last plugin retrieval and refresh-request status for each TV; no claims of actual screen rendering.
@@ -28,7 +28,7 @@ If using a version of HA or HACS with prerelease filtering, enable beta/prerelea
 
 ## Use PowerBackdrop inside an existing dashboard
 
-PowerBackdrop can also run as a full-width tab on any existing editable Home Assistant dashboard. After upgrading to v0.2.2b1, restart HA and refresh your browser/app.
+PowerBackdrop can also run as a full-width tab on any existing editable Home Assistant dashboard. After upgrading to v0.5.0b1, restart HA and refresh your browser/app.
 
 1. Open the PowerBackdrop sidebar panel.
 2. Click **Add to dashboard** and choose an existing storage dashboard.
@@ -51,17 +51,17 @@ The placement wizard does not convert generated dashboards, edit YAML dashboards
 
 ## Manage wallpapers
 
-After installing or updating to **0.2.2 Beta**, restart Home Assistant and refresh the browser/app. Open **PowerBackdrop** in the sidebar (administrators only).
+After installing or updating to **0.5.0 Beta**, restart Home Assistant and refresh the browser/app. Open **PowerBackdrop** in the sidebar (administrators only).
 
-1. **Upload images**: select multiple JPEG, PNG or WebP files, or drag and drop them. Each original is stored once on the HA server, and thumbnails are generated on demand. The panel never uploads images to separate TVs.
+1. **Upload media**: select JPEG, PNG, WebP, MP4, M4V, MOV, MKV, WebM, AVI or GIF files, or drag and drop them. Each original is stored once on the HA server, and thumbnails are generated on demand. Each TV receives only its selected rendition.
 2. Select an image in the gallery, choose one or more TVs, then press **Apply**. Immediate refresh defaults to PowerLauncher and requires the configured Android Debug Bridge media player. Auto detection and an experimental Arc command are available.
 3. Review the TV cards for saved assignments, the last successful plugin retrieval and the most recent ADB refresh result. These are delivery indicators, not confirmation of what is visible on screen.
 4. **Clear assignment** removes the saved preference; the TV may retain its last cached wallpaper. Delete unused images from the gallery. Assigned images and schedule members are protected against deletion.
 5. Create daily or interval schedules under **Schedules & rotations**. Add one or more images in order, select TVs, and optionally enter annual season start/end dates (MM-DD, including ranges that cross New Year). Schedules run in Home Assistant's local timezone; only one enabled schedule can target a TV during overlapping seasons. Daily schedules catch up once on the same day; interval rotations resume without replaying missed changes. Edits reset the playlist and run history. Scheduled assignments persist and are retrieved the next time a TV connects.
 
-The integration keeps the same shared folder as previous versions: `/media/powerbackdrop` (if HA has a local media directory) or `/config/powerbackdrop/wallpapers`. Files are limited to 32 MiB and 40 million source pixels. Uploads validate actual image content, reject animated files, and never overwrite existing images. Files added externally can be picked up with **Rescan**. No configuration.yaml panel entry or dashboard resource is needed.
+The integration keeps the same shared folder as previous versions: `/media/powerbackdrop` (if HA has a local media directory) or `/config/powerbackdrop/wallpapers`. Still images are limited to 32 MiB and 40 million source pixels. Video inputs are limited to 256 MiB, 120 seconds, 4096 pixels per dimension and 16 million source pixels. Animated GIF is processed as video; animated WebP is not supported. Uploads validate actual media and never overwrite existing originals. Files added externally can be picked up with **Rescan**. No configuration.yaml panel entry or dashboard resource is needed.
 
-Each TV retains its Wallpaper select entity and its existing device ID, token, resolution and wallpaper selection. Install [PowerBackdrop-Plugin 0.1.1 Beta](https://github.com/The-Power-0/PowerBackdrop-Plugin/releases/tag/v0.1.1-beta) and select PowerBackdrop in [PowerLauncher](https://github.com/The-Power-0/PowerLauncher/releases) (or Arc Launcher). Switching the select entity requests refresh automatically when ADB is configured. Existing automation service default behavior is unchanged unless `refresh: true` is specified.
+Each TV retains its Wallpaper select entity and its existing device ID, token, resolution and wallpaper selection. Install [PowerBackdrop-Plugin 0.5.0 Beta](https://github.com/The-Power-0/PowerBackdrop-Plugin/releases/tag/v0.5.0-beta) and select PowerBackdrop in [PowerLauncher](https://github.com/The-Power-0/PowerLauncher/releases) (or Arc Launcher). Switching the select entity requests refresh automatically when ADB is configured. Existing automation service default behavior is unchanged unless `refresh: true` is specified.
 
 ## Automations
 
@@ -91,7 +91,7 @@ action: powerbackdrop.refresh_library
 data: {}
 ```
 
-**PowerLauncher support** (requires [PowerLauncher 0.8.0 Beta](https://github.com/The-Power-0/PowerLauncher/releases/tag/v0.8.0-beta), [PowerBackdrop Plugin 0.1.1 Beta](https://github.com/The-Power-0/PowerBackdrop-Plugin/releases/tag/v0.1.1-beta), and a configured Android Debug Bridge media player). Trigger a refresh:
+**PowerLauncher support** (requires [PowerLauncher 0.8.0 Beta](https://github.com/The-Power-0/PowerLauncher/releases/tag/v0.8.0-beta), [PowerBackdrop Plugin 0.5.0 Beta](https://github.com/The-Power-0/PowerBackdrop-Plugin/releases/tag/v0.5.0-beta), and a configured Android Debug Bridge media player). Trigger a refresh:
 
 ```yaml
 action: powerbackdrop.refresh_provider
@@ -102,6 +102,24 @@ data:
 
 The refresh action does not confirm the wallpaper is visible. Auto targets PowerLauncher if installed and otherwise sends the proposed Arc command. To apply and request a refresh in one action, set `refresh: true` in `powerbackdrop.apply_wallpaper`; optionally set `launcher: powerlauncher` or `launcher: arc` explicitly. A refresh failure does not roll back a successfully saved wallpaper selection. Stock Arc 1.3.0 polls approximately every 30 minutes; the proposed on-demand command is tracked in [Arc Launcher issue #139](https://github.com/meddouribadis/arclauncher/issues/139). Changing a selection in HA does not itself launch Arc or interrupt playback.
 
+## Video wallpapers — 0.5.0 Beta
+
+Install [PowerLauncher 0.9.3 Beta](https://github.com/The-Power-0/PowerLauncher/releases/tag/v0.9.3-beta) and [PowerBackdrop Plugin 0.5.0 Beta](https://github.com/The-Power-0/PowerBackdrop-Plugin/releases/tag/v0.5.0-beta). Older launchers receive a static poster. JPEG wallpapers work without FFmpeg.
+
+**Server prerequisites:** FFmpeg and ffprobe with the libx264 encoder available on the PATH of the existing Home Assistant process. For Home Assistant Container, check:
+
+```sh
+sudo docker exec homeassistant ffmpeg -version
+sudo docker exec homeassistant ffprobe -version
+sudo docker exec homeassistant ffmpeg -encoders | grep libx264
+```
+
+No extra Docker service, GPU access or custom server is required. If the executables are missing, videos are disabled until a supported FFmpeg installation is available inside the HA environment. The dashboard reports availability.
+
+Upload a video or GIF, choose a TV's video quality in the manager (or its plugin settings), and apply the wallpaper just like a picture. The server processes one job at a time at reduced priority with two encoding threads. It produces muted H.264 MP4, yuv420p, at capped resolution/bitrate/frame rate, plus a poster. Identical source/profile combinations reuse the rendition; no continuous transcoding or streaming. Automatic selects 720p/15fps for 1080p TVs and 1080p/30fps for 4K TVs. Other presets range from 480p/15fps to experimental 4K/30fps, plus still-only. No upscaling. Prefer the lower profiles on Fire TV Stick Lite.
+
+Each output is limited to 80 MiB, with a 1 GiB server rendition cache. The TV downloads and verifies only its current selected rendition, then loops it locally while Home is visible; old media remains until the replacement is ready. Posters provide fallback while preparing or on playback failure. The UI shows processing/delivery status, not measured display performance. A missing ADB refresh falls back to normal provider polling. Device-specific authorization applies to media, poster and quality endpoints.
+
 ## Protocol v1
 
 `GET /api/powerbackdrop/v1/<device_id>/wallpaper` with `X-PowerBackdrop-Token: <device access token>`.
@@ -109,7 +127,7 @@ Returns a JPEG and an ETag, 304 when unchanged, 401 for invalid credentials, or 
 
 ## Beta limitations
 
-Static images only, not video or live feeds. The PowerLauncher wallpaper plugin discovery fix was confirmed on a Fire TV Stick Lite. The management panel is a beta: CI validates backend logic and a browser fixture, but deployment on a live Home Assistant instance and end-to-end refresh timing still need physical-device validation. Delivery timestamps are in-memory since the last Home Assistant restart. Schedules and assignments persist on disk. No automatic firmware/launcher updates or device power changes. To change a lost token, remove and re-add the HA TV entry and update the APK.
+Finite local video files and still images are supported. Live streams, remote feeds, and online wallpaper services are intentionally out of scope. The PowerLauncher wallpaper plugin discovery fix was confirmed on a Fire TV Stick Lite. The management panel is a beta: CI validates backend logic and a browser fixture, but deployment on a live Home Assistant instance and end-to-end refresh timing still need physical-device validation. Delivery timestamps are in-memory since the last Home Assistant restart. Schedules and assignments persist on disk. No automatic firmware/launcher updates or device power changes. To change a lost token, remove and re-add the HA TV entry and update the APK.
 
 ## HACS default repository readiness
 
@@ -118,3 +136,4 @@ This repository includes `hacs.json`, a config-flow manifest, English translatio
 ## License
 
 Apache-2.0. Independent project; not affiliated with Arc Launcher, Amazon, Projectivy Launcher or Home Assistant.
+

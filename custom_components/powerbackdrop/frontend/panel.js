@@ -1,6 +1,8 @@
 /* PowerBackdrop: local, dependency-free Home Assistant custom panel. */
 const BASE = "/api/powerbackdrop/manage";
 const PAGE_SIZE = 36;
+const VIDEO_EXT = /\.(mp4|m4v|mov|mkv|webm|avi|gif)$/i;
+const QUALITIES = {auto:"Automatic",static:"Static only",ultra_low:"480p / 15 FPS",performance:"720p / 15 FPS",balanced:"720p / 24 FPS",high:"1080p / 30 FPS",ultra:"1080p / 60 FPS",maximum:"4K / 30 FPS (experimental)"};
 const NONE = "(None)";
 const CARD_TYPE = "custom:powerbackdrop-card";
 const VIEW_PATH = "powerbackdrop";
@@ -76,14 +78,14 @@ class PowerBackdropPanel extends HTMLElement {
 
   build() {
     this.shadowRoot.innerHTML = `
-      <link rel="stylesheet" href="/powerbackdrop_assets/panel.css?v=0.2.2b1">
+      <link rel="stylesheet" href="/powerbackdrop_assets/panel.css?v=0.5.0b1">
       <header><ha-menu-button></ha-menu-button><ha-icon icon="mdi:wallpaper"></ha-icon><h1>PowerBackdrop</h1><span class="spacer"></span><button id="addDashboard">Add to dashboard</button><button id="sidebarToggle" hidden>Hide sidebar entry</button><button id="rescan">Rescan</button></header>
       <main>
         <div class="layout">
           <section class="card">
             <h2>Wallpaper library</h2>
-            <div id="drop" class="drop"><button class="primary" id="upload">Upload images</button><span>Drop JPEG, PNG or WebP files here</span><span class="subtle">32 MiB per image · stored once in Home Assistant</span></div>
-            <input id="files" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" multiple hidden>
+            <div id="drop" class="drop"><button class="primary" id="upload">Upload wallpapers</button><span>Drop pictures, videos or GIFs here</span><span class="subtle">32 MiB per image · 256 MiB / 120 sec per video</span><span id="engine" class="subtle"></span></div>
+            <input id="files" type="file" accept=".jpg,.jpeg,.png,.webp,.mp4,.m4v,.mov,.mkv,.webm,.avi,.gif" multiple hidden>
             <div class="toolbar"><input id="search" type="search" placeholder="Search wallpapers" aria-label="Search wallpapers"><span id="count" class="subtle"></span></div>
             <div id="gallery" class="gallery" aria-label="Wallpaper gallery"><div class="empty">Loading library…</div></div>
             <div class="pagination" id="pagination"><button id="prev">Previous</button><span id="page" class="subtle"></span><button id="next">Next</button></div>
@@ -208,6 +210,7 @@ class PowerBackdropPanel extends HTMLElement {
       const result = await (await this.api()).json();
       if (!this.isConnected) return;
       this.model = result;
+      this.$("#engine").textContent = result.video_available === undefined ? "" : result.video_available ? "Video processing ready · "+(result.video_queue||0)+" queued" : "FFmpeg unavailable · image wallpapers still work";
       const allowed = new Set(result.devices.map(d=>d.id));
       this.targets = new Set([...this.targets].filter(id=>allowed.has(id)));
       if (!this.initialTargets && allowed.size) { this.targets = allowed; this.initialTargets = true; }
@@ -292,14 +295,14 @@ class PowerBackdropPanel extends HTMLElement {
     const images=this.model.images.filter(i=>i.name.toLowerCase().includes(search));
     const pages=Math.max(1,Math.ceil(images.length/PAGE_SIZE));
     this.page=Math.max(0,Math.min(this.page,pages-1));
-    this.$("#count").textContent=images.length+" image"+(images.length===1?"":"s");
-    if(!images.length) gallery.append(el("div",search?"No matching wallpapers.":"No wallpapers yet. Upload an image to get started.","empty"));
+    this.$("#count").textContent=images.length+" wallpaper"+(images.length===1?"":"s");
+    if(!images.length) gallery.append(el("div",search?"No matching wallpapers.":"No wallpapers yet. Upload a wallpaper to get started.","empty"));
     for(const image of images.slice(this.page*PAGE_SIZE,(this.page+1)*PAGE_SIZE)) {
       const tile=el("button",undefined,"tile");
       tile.type="button"; tile.title=image.name; tile.setAttribute("aria-label",image.name); tile.setAttribute("aria-pressed", String(this.selected===image.name));
       tile.classList.toggle("active",this.selected===image.name);
       const meta=el("span",undefined,"meta");
-      meta.append(el("span",image.name,"filename"),el("span",bytes(image.size),"subtle"));
+      meta.append(el("span",image.name,"filename"),el("span",(image.kind==="video"?"Video · "+(image.duration?image.duration+"s · ":""):"")+bytes(image.size),"subtle"));
       tile.append(this.makeImage(image),meta);
       tile.onclick=()=>{
         this.selected=image.name;
@@ -325,13 +328,14 @@ class PowerBackdropPanel extends HTMLElement {
     const title=el("span",selected.name,"filename"); title.title=selected.name;
     const remove=el("button","Delete","danger"); remove.id="delete"; remove.onclick=()=>this.removeImage(selected.name);
     meta.append(title,remove); container.append(this.makeImage(selected,true),meta);
+    if(selected.kind==="video") container.append(el("div",selected.invalid?"Video unavailable":(selected.duration||"?")+" sec · "+(selected.width||"?")+" × "+(selected.height||"?")+" · "+bytes(selected.size)+" · server-generated poster","subtle"));
     this.updateButtons();
   }
   renderDevices() {
     const list=this.$("#devices"); list.replaceChildren(); this.renderedDevices=true;
     if(!this.model.devices.length) list.append(el("div","Add a PowerBackdrop TV in Settings → Devices & services.","empty"));
     for(const device of this.model.devices) {
-      const row=el("label",undefined,"device"),check=el("input"); check.type="checkbox"; check.checked=this.targets.has(device.id);
+      const row=el("div",undefined,"device"),check=el("input"); check.type="checkbox"; check.setAttribute("aria-label","Select "+device.title); check.checked=this.targets.has(device.id);
       check.onchange=()=>{if(check.checked)this.targets.add(device.id);else this.targets.delete(device.id);this.updateButtons();};
       const details=el("div",undefined,"details"), title=el("div",undefined,"device-title");
       title.append(el("span",device.title,"device-label"),el("span",device.resolution,"chip"));
@@ -339,10 +343,16 @@ class PowerBackdropPanel extends HTMLElement {
       const delivery=device.delivery||{}, refresh=device.refresh||{};
       const retrieved=delivery.wallpaper===device.wallpaper && ["served","not_modified"].includes(delivery.status);
       const last=el("div",delivery.wallpaper?("Last retrieved: "+delivery.wallpaper+" · "+stamp(delivery.retrieved_at)):"No plugin delivery recorded since HA started.","row-text");
-      const outcome=el("div",retrieved?"Assignment retrieved":device.wallpaper===NONE?"No assignment":"Awaiting plugin retrieval", "row-text "+(retrieved?"good":"warning"));
+      const outcome=el("div",retrieved?"Assignment retrieved":delivery.status==="processing"?"Processing optimized video":delivery.status==="failed"?"Video processing failed; retry later":device.wallpaper===NONE?"No assignment":"Awaiting plugin retrieval", "row-text "+(retrieved?"good":"warning"));
       const adb=el("div",device.adb?("TV state: "+(device.adb_state||"unknown")+" · ADB configured"):"ADB not configured","row-text");
       if(refresh.status) adb.append(" · "+({requested:"refresh requested",failed:"refresh failed",unavailable:"refresh unavailable"}[refresh.status]||refresh.status)+" "+stamp(refresh.at));
-      details.append(title,assigned,outcome,last,adb); row.append(check,details); list.append(row);
+      const quality=el("select"); quality.setAttribute("aria-label","Video quality for "+device.title);
+      for(const [key,name] of Object.entries(QUALITIES)){const option=el("option",name);option.value=key;quality.append(option);}
+      quality.value=device.quality||"auto"; quality.disabled=this.busy;
+      quality.onchange=()=>this.run(async()=>{await this.change("quality",{device_ids:[device.id],quality:quality.value});this.notice("Video quality saved for "+device.title);});
+      const qualityRow=el("label",undefined,"field"); qualityRow.append("Video quality ",quality);
+      if(device.effective_quality) qualityRow.append(el("span","Effective: "+(QUALITIES[device.effective_quality]||device.effective_quality),"subtle"));
+      details.append(title,assigned,outcome,last,adb,qualityRow); row.append(check,details); list.append(row);
     }
     this.updateButtons();
   }
@@ -429,13 +439,14 @@ class PowerBackdropPanel extends HTMLElement {
       for(let index=0;index<files.length;index++) {
         const file=files[index]; this.notice("Uploading "+(index+1)+" / "+files.length+": "+file.name);
         try {
-          if(file.size>32*1024*1024) throw new Error("Exceeds 32 MiB");
+          const video=VIDEO_EXT.test(file.name);
+          if(file.size>(video?256:32)*1024*1024) throw new Error(video?"Exceeds 256 MiB":"Exceeds 32 MiB");
           await this.api("/upload?"+new URLSearchParams({name:file.name}),{method:"POST",headers:{"Content-Type":"application/octet-stream"},body:file});
           done++; this.selected=file.name;
         } catch(e){ errors.push(file.name+": "+e.message); }
       }
       this.page=0; this.$("#search").value="";
-      this.notice(done+" of "+files.length+" images uploaded."+(errors.length?"\n"+errors.join("\n"):""),errors.length>0);
+      this.notice(done+" of "+files.length+(files.some(f=>VIDEO_EXT.test(f.name))?" wallpapers uploaded.":" images uploaded.")+(errors.length?"\n"+errors.join("\n"):""),errors.length>0);
     });
   }
   removeImage(name) {
@@ -578,3 +589,4 @@ window.customCards=window.customCards||[];
 if (!window.customCards.some(card=>card.type==="powerbackdrop-card")) {
   window.customCards.push({type:"powerbackdrop-card",name:"PowerBackdrop",description:"Manage the shared wallpaper library, TV assignments and schedules.",preview:false,documentationURL:"https://github.com/The-Power-0/PowerBackdrop"});
 }
+

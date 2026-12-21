@@ -31,7 +31,8 @@ const server=http.createServer((req,res)=>{
   else {
     let body="";req.on("data",d=>body+=d);req.on("end",()=>{
       const data=JSON.parse(body);calls.push(data);
-      if(data.action==="sidebar_visibility"){model.sidebar_hidden=data.hidden;json({sidebar_hidden:model.sidebar_hidden});}
+      if(data.action==="quality"){for(const d of model.devices.filter(d=>data.device_ids.includes(d.id)))d.quality=data.quality;json({ok:true});}
+      else if(data.action==="sidebar_visibility"){model.sidebar_hidden=data.hidden;json({sidebar_hidden:model.sidebar_hidden});}
       else if(data.action==="apply"||data.action==="refresh") {
         const devices=model.devices.filter(d=>data.device_ids.includes(d.id));
         if(data.action==="apply") for(const d of devices)d.wallpaper=data.wallpaper;
@@ -81,6 +82,11 @@ async function main(){
     await page.waitForTimeout(100);
     const dimensions=await page.locator("powerbackdrop-panel").evaluate(e=>({width:e.clientWidth,scrollWidth:e.scrollWidth}));
     assert.ok(dimensions.scrollWidth<=dimensions.width+2,JSON.stringify(dimensions));
+    await page.getByRole("combobox",{name:"Video quality for Living Room"}).selectOption("high");
+    await page.getByRole("status").filter({hasText:"Video quality saved for Living Room"}).waitFor();
+    assert.equal(calls.at(-1).action,"quality");
+    assert.equal(calls.at(-1).quality,"high");
+    assert.deepEqual(calls.at(-1).device_ids,["living"]);
     // Placement uses HA's existing dashboard WS APIs and must preserve every
     // existing view/property. YAML and generated dashboards are not changed.
     await page.setViewportSize({width:1380,height:900});
@@ -170,3 +176,4 @@ async function main(){
   } finally {await browser.close();}
 }
 main().catch(err=>{console.error(err);process.exitCode=1;}).finally(()=>server.close());
+

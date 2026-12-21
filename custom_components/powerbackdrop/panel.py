@@ -1,6 +1,8 @@
 """Admin-only management API and locally served Home Assistant custom panel."""
 from pathlib import Path
 import json
+import os
+import tempfile
 
 from aiohttp import web
 from homeassistant.components import frontend
@@ -11,10 +13,14 @@ from homeassistant.helpers.storage import Store
 from .const import CONF_DEVICE_ID, CONF_RESOLUTION, CONF_WALLPAPER, CONF_ADB_ENTITY, MAX_FILE_BYTES, NONE
 from .launcher import LAUNCHERS
 from .library import upload_image, delete_image, image_metadata, thumbnail_jpeg
+from .video import (is_video, probe, safe_video, poster, MAX_VIDEO_BYTES, CONF_QUALITY,
+                    QUALITY_OPTIONS, effective_quality, tool_available)
+from . import REFRESH_SIGNAL
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 BASE = "/api/powerbackdrop/manage"
 FRONTEND = "/powerbackdrop_assets"
-MODULE_URL = f"{FRONTEND}/panel.js?v=0.2.2b1"
+MODULE_URL = f"{FRONTEND}/panel.js?v=0.5.0b1"
 NO_STORE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 
 
@@ -109,6 +115,8 @@ class ManagerView(AdminView):
             devices.append({
                 "id": id_, "title": entry.title, "resolution": entry.data[CONF_RESOLUTION],
                 "wallpaper": entry.data.get(CONF_WALLPAPER, NONE),
+                "quality": entry.data.get(CONF_QUALITY, "auto"),
+                "effective_quality": effective_quality(entry.data.get(CONF_QUALITY, "auto"), entry.data[CONF_RESOLUTION]),
                 "adb": bool(runtime.can_refresh(entry)), "adb_state": state.state if state else None,
                 "delivery": runtime.delivery.get(id_, {}), "refresh": runtime.refresh_status.get(id_, {}),
             })
@@ -116,6 +124,8 @@ class ManagerView(AdminView):
             "images": images, "devices": devices, "schedules": runtime.schedules.rules,
             "time_zone": runtime.hass.config.time_zone,
             "sidebar_hidden": self.sidebar.hidden if self.sidebar else False,
+            "video_available": await runtime.hass.async_add_executor_job(tool_available),
+            "video_queue": len(runtime.videos.jobs),
         })
 
     async def post(self, request):
@@ -149,6 +159,15 @@ class ManagerView(AdminView):
                     result = await runtime.apply_locked(entries, data.get("wallpaper"), refresh,
                                                        data.get("launcher", "powerlauncher"))
                     return self.result({"devices": result})
+                if action == "quality":
+                    entries = runtime.get_targets(data.get("device_ids"))
+                    quality = data.get("quality")
+                    if quality not in QUALITY_OPTIONS:
+                        raise ValueError("Unknown video quality")
+                    for entry in entries:
+                        runtime.hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_QUALITY: quality})
+                    async_dispatcher_send(runtime.hass, REFRESH_SIGNAL)
+                    return self.result({"devices": await runtime.request_refresh(entries, "powerlauncher")})
                 if action == "refresh":
                     entries = runtime.get_targets(data.get("device_ids"))
                     launcher = data.get("launcher", "powerlauncher")
@@ -192,6 +211,8 @@ class UploadView(AdminView):
 
     async def _receive(self, request):
         name = request.query.get("name", "")
+        if is_video(name):
+            return await self._receive_video(request, name)
         if request.content_length is not None and request.content_length > MAX_FILE_BYTES:
             return self.error("Image exceeds the 32 MiB limit", 413)
         data = bytearray()
@@ -208,6 +229,44 @@ class UploadView(AdminView):
             return self.error(exc)
 
 
+    async def _receive_video(self, request, name):
+        # Validate filename before accepting bytes. Temp files remain hidden and
+        # uploads are streamed rather than accumulating hundreds of MB in RAM.
+        if (not name or name.startswith(".") or Path(name).name != name
+                or any(c in name for c in "/\\") or name != name.strip()
+                or any(ord(c) < 32 or ord(c) == 127 for c in name)
+                or len(name.encode("utf-8")) > 240):
+            return self.error("Invalid video filename")
+        if request.content_length and request.content_length > MAX_VIDEO_BYTES:
+            return self.error("Video exceeds 256 MiB", 413)
+        runtime = self.runtime
+        def open_temp():
+            fd, path = tempfile.mkstemp(prefix=".upload-", suffix=Path(name).suffix.lower(), dir=runtime.root)
+            return os.fdopen(fd, "wb"), Path(path)
+        handle, temp = await runtime.hass.async_add_executor_job(open_temp)
+        total = 0
+        try:
+            async for chunk in request.content.iter_chunked(256 * 1024):
+                total += len(chunk)
+                if total > MAX_VIDEO_BYTES:
+                    return self.error("Video exceeds 256 MiB", 413)
+                await runtime.hass.async_add_executor_job(handle.write, chunk)
+            await runtime.hass.async_add_executor_job(handle.close)
+            # Validate actual video stream and poster before publication.
+            await runtime.image_job(probe, temp)
+            await runtime.image_job(poster, temp, (480, 270))
+            async with runtime.lock:
+                await runtime.hass.async_add_executor_job(os.link, temp, runtime.root / name)
+                await runtime.scan_locked()
+            return self.result({"name": name}, 201)
+        except (ValueError, OSError) as exc:
+            return self.error(exc)
+        finally:
+            if not handle.closed:
+                await runtime.hass.async_add_executor_job(handle.close)
+            await runtime.hass.async_add_executor_job(temp.unlink, True)
+
+
 class ThumbnailView(AdminView):
     url = BASE + "/thumbnail"
     name = "api:powerbackdrop:thumbnail"
@@ -221,3 +280,4 @@ class ThumbnailView(AdminView):
         except (ValueError, OSError):
             raise web.HTTPNotFound()
         return web.Response(body=image, content_type="image/jpeg", headers=NO_STORE)
+

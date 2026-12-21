@@ -23,6 +23,8 @@ from .const import (API_PATH, CONF_ADB_ENTITY, CONF_DEVICE_ID, CONF_RESOLUTION, 
 from .library import jpeg_wallpaper, scan_library, token_matches
 from .launcher import LAUNCHERS, refresh_command
 from .schedules import ScheduleManager
+from .video import (VideoQueue, is_video, probe, safe_video, digest, effective_quality,
+                    CONF_QUALITY, QUALITY_OPTIONS, tool_available)
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SELECT, Platform.BUTTON]
@@ -40,6 +42,7 @@ class Runtime:
     delivery: dict[str, dict] = field(default_factory=dict)
     refresh_status: dict[str, dict] = field(default_factory=dict)
     schedules: ScheduleManager = field(init=False)
+    videos: VideoQueue = field(init=False)
 
     async def image_job(self, function, *args):
         # Decoding high-resolution photos can use significant memory. Bound
@@ -107,6 +110,12 @@ class Runtime:
                     await self.image_job(jpeg_wallpaper, self.root, filename, resolution)
             except (ValueError, OSError) as exc:
                 raise HomeAssistantError(f"Invalid wallpaper: {exc}") from exc
+        if is_video(filename):
+            # Queue the requested renditions without blocking the assignment or UI.
+            for entry in entries:
+                quality = effective_quality(entry.data.get(CONF_QUALITY, "auto"), entry.data[CONF_RESOLUTION])
+                if quality != "static":
+                    await self.videos.request(filename, quality)
         if filename != NONE and filename not in self.names:
             await self.scan_locked()
         for entry in entries:
@@ -165,13 +174,100 @@ class WallpaperView(HomeAssistantView):
         return web.Response(body=image, content_type="image/jpeg", headers=headers)
 
 
+class MediaView(WallpaperView):
+    """V2 delivers a complete local video rendition, never a live stream."""
+    url = "/api/powerbackdrop/v2/{device_id}/wallpaper"
+    name = "api:powerbackdrop:media"
+
+    def entry(self, request, device_id):
+        entry = self.runtime.entries.get(device_id)
+        if entry is None or not token_matches(entry.data[CONF_TOKEN], request.headers.get(HEADER_TOKEN, "")):
+            raise web.HTTPUnauthorized(headers={"Cache-Control": "no-store"})
+        return entry
+
+    async def get(self, request, device_id):
+        entry = self.entry(request, device_id)
+        name = entry.data.get(CONF_WALLPAPER, NONE)
+        quality = effective_quality(entry.data.get(CONF_QUALITY, "auto"), entry.data[CONF_RESOLUTION])
+        if not is_video(name) or quality == "static":
+            return await super().get(request, device_id)
+        # Device changes and errors never make clients synchronously encode.
+        try:
+            file, status = await self.runtime.videos.request(name, quality)
+            if not file:
+                self.runtime.delivery[device_id] = {"wallpaper": name, "status": status,
+                    "checked_at": dt_util.utcnow().isoformat(), "quality": quality}
+                return web.Response(status=202 if status == "processing" else 503,
+                    headers={"Cache-Control": "no-store", "Retry-After": "5" if status == "processing" else "120"})
+            sha = await self.runtime.hass.async_add_executor_job(digest, file)
+        except (ValueError, OSError):
+            return web.Response(status=404, headers={"Cache-Control": "no-store"})
+        stamp = dt_util.utcnow().isoformat()
+        quoted = f'"{sha}"'
+        unchanged = request.headers.get("If-None-Match") == quoted
+        self.runtime.delivery[device_id] = {"wallpaper": name, "status": "not_modified" if unchanged else "served",
+            "checked_at": stamp, "retrieved_at": stamp, "served_at": stamp, "quality": quality, "kind": "video"}
+        headers = {"ETag": quoted, "X-PowerBackdrop-SHA256": sha,
+                   "X-PowerBackdrop-Quality": quality, "Cache-Control": "private, no-cache",
+                   "X-Content-Type-Options": "nosniff", "Content-Type": "video/mp4"}
+        if unchanged:
+            return web.Response(status=304, headers=headers)
+        return web.FileResponse(file, headers=headers)
+
+
+class PosterView(MediaView):
+    url = "/api/powerbackdrop/v2/{device_id}/poster"
+    name = "api:powerbackdrop:poster"
+
+    async def get(self, request, device_id):
+        entry = self.entry(request, device_id)
+        name = entry.data.get(CONF_WALLPAPER, NONE)
+        quality = effective_quality(entry.data.get(CONF_QUALITY, "auto"), entry.data[CONF_RESOLUTION])
+        if not is_video(name) or quality == "static":
+            return web.Response(status=409)
+        try:
+            file, _ = await self.runtime.videos.request(name, quality)
+            if not file or await self.runtime.hass.async_add_executor_job(digest, file) != request.query.get("revision"):
+                return web.Response(status=409)
+            image, _ = await self.runtime.image_job(jpeg_wallpaper, self.runtime.root, name, "1080p")
+        except (ValueError, OSError):
+            return web.Response(status=404)
+        return web.Response(body=image, content_type="image/jpeg", headers={"Cache-Control": "private, no-cache"})
+
+
+class QualityView(MediaView):
+    url = "/api/powerbackdrop/v2/{device_id}/quality"
+    name = "api:powerbackdrop:quality"
+
+    async def get(self, request, device_id):
+        entry = self.entry(request, device_id)
+        quality = entry.data.get(CONF_QUALITY, "auto")
+        return self.json({"quality": quality, "effective": effective_quality(quality, entry.data[CONF_RESOLUTION])})
+
+    # Configured device token scopes this setting to that one TV.
+    async def post(self, request, device_id):
+        entry = self.entry(request, device_id)
+        quality = request.query.get("quality")
+        if quality not in QUALITY_OPTIONS:
+            return web.Response(status=400)
+        async with self.runtime.lock:
+            self.runtime.hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_QUALITY: quality})
+            async_dispatcher_send(self.runtime.hass, REFRESH_SIGNAL)
+        return self.json({"quality": quality, "effective": effective_quality(quality, entry.data[CONF_RESOLUTION])})
+
+
+
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     from .panel import async_register_manager
     local = hass.config.media_dirs.get("local")
     root = Path(local) / "powerbackdrop" if local else Path(hass.config.path("powerbackdrop", "wallpapers"))
     runtime = Runtime(hass, root)
     hass.data[DOMAIN] = runtime
+    runtime.videos = VideoQueue(runtime)
     hass.http.register_view(WallpaperView(runtime))
+    hass.http.register_view(MediaView(runtime))
+    hass.http.register_view(PosterView(runtime))
+    hass.http.register_view(QualityView(runtime))
     await runtime.scan()
     runtime.schedules = ScheduleManager(runtime)
     await runtime.schedules.async_start()
@@ -227,3 +323,4 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         runtime.delivery.pop(device, None)
         runtime.refresh_status.pop(device, None)
     return True
+
