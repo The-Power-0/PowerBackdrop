@@ -3,7 +3,7 @@
 
 [![Validate](https://github.com/The-Power-0/PowerBackdrop/actions/workflows/validate.yml/badge.svg)](https://github.com/The-Power-0/PowerBackdrop/actions/workflows/validate.yml)
 
-**0.6.1 Beta** · Independent Home Assistant custom integration for centralized wallpapers with [PowerBackdrop-Plugin](https://github.com/The-Power-0/PowerBackdrop-Plugin), a native PowerLauncher and Arc Launcher wallpaper provider.
+**0.6.2 Beta** · Independent Home Assistant custom integration for centralized wallpapers with [PowerBackdrop-Plugin](https://github.com/The-Power-0/PowerBackdrop-Plugin), a native PowerLauncher and Arc Launcher wallpaper provider.
 
 ## Features
 
@@ -28,7 +28,7 @@ If using a version of HA or HACS with prerelease filtering, enable beta/prerelea
 
 ## Use PowerBackdrop inside an existing dashboard
 
-PowerBackdrop can also run as a full-width tab on any existing editable Home Assistant dashboard. After upgrading to v0.6.1b1, restart HA and refresh your browser/app.
+PowerBackdrop can also run as a full-width tab on any existing editable Home Assistant dashboard. After upgrading to v0.6.2b1, restart HA and refresh your browser/app.
 
 1. Open the PowerBackdrop sidebar panel.
 2. Click **Add to dashboard** and choose an existing storage dashboard.
@@ -51,7 +51,7 @@ The placement wizard does not convert generated dashboards, edit YAML dashboards
 
 ## Manage wallpapers
 
-After installing or updating to **0.6.1 Beta**, restart Home Assistant and refresh the browser/app. Open **PowerBackdrop** in the sidebar (administrators only).
+After installing or updating to **0.6.2 Beta**, restart Home Assistant and refresh the browser/app. Open **PowerBackdrop** in the sidebar (administrators only).
 
 1. **Upload media**: select JPEG, PNG, WebP, MP4, M4V, MOV, MKV, WebM, AVI or GIF files, or drag and drop them. Each original is stored once on the HA server, and thumbnails are generated on demand. Each TV receives only its selected rendition.
 2. Select an image in the gallery, choose one or more TVs, then press **Apply**. Immediate refresh defaults to PowerLauncher and requires the configured Android Debug Bridge media player. Auto detection and an experimental Arc command are available.
@@ -102,7 +102,7 @@ data:
 
 The refresh action does not confirm the wallpaper is visible. Auto targets PowerLauncher if installed and otherwise sends the proposed Arc command. To apply and request a refresh in one action, set `refresh: true` in `powerbackdrop.apply_wallpaper`; optionally set `launcher: powerlauncher` or `launcher: arc` explicitly. A refresh failure does not roll back a successfully saved wallpaper selection. Stock Arc 1.3.0 polls approximately every 30 minutes; the proposed on-demand command is tracked in [Arc Launcher issue #139](https://github.com/meddouribadis/arclauncher/issues/139). Changing a selection in HA does not itself launch Arc or interrupt playback.
 
-## Video wallpapers — 0.6.1 Beta
+## Video wallpapers — 0.6.2 Beta
 
 Install [PowerLauncher 0.9.7 Beta](https://github.com/The-Power-0/PowerLauncher/releases/tag/v0.9.7-beta) and [PowerBackdrop Plugin 0.6.0 Beta](https://github.com/The-Power-0/PowerBackdrop-Plugin/releases/tag/v0.6.0-beta) for the optimized engine. Earlier video-capable launchers retain AVC delivery; older launchers receive a static poster. JPEG wallpapers work without FFmpeg.
 
@@ -123,6 +123,8 @@ Upload a video or GIF, select it in the library, choose TVs and stage a video qu
 | 720p | 24, 30, 45, 60 FPS |
 | 1080p | 24, 30, 45, 60 FPS |
 | 4K (experimental) | 24, 30, 45, 60 FPS |
+
+Compatible HEVC Main 8-bit sources that already fit the selected resolution, frame-rate, decoder level and average bitrate/cache budget are **stream copied**, not re-encoded. PowerBackdrop remuxes only the existing video stream to a silent, fast-start MP4, preserving compressed frames unchanged. The dashboard displays Remuxing and Stream copied · no re-encode. Incompatible files, including smaller target profiles requiring downscaling or frame-rate reduction, are transcoded as before. Copy also works without libx265; unknown devices can still require a separate AVC rendition. Existing cached files are reused.
 
 Each selection is a maximum, not a forced output: no upscaling or frame interpolation, and aspect ratio is preserved. If a TV is registered as 1080p, a selected 4K profile is capped at 1080p at the same frame rate, as shown by the effective limit in the manager. Prefer the lower profiles on Fire TV Stick Lite. 4K/45 and 4K/60 may exceed device decoder capabilities or the server's encode budget; test on the 4K device first. 4K encoding has a bounded ten-minute timeout; lower profiles retain the four-minute limit.
 

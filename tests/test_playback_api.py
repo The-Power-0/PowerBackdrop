@@ -49,7 +49,7 @@ class PlaybackApi(unittest.IsolatedAsyncioTestCase):
             videos=stub(request=AsyncMock(return_value=(self.source,"ready"))))
         self.view=api.MediaView(self.runtime)
     async def test_compatible_default_and_stale_downgrade(self):
-        with patch.object(api,"hevc_available",return_value=True):
+        with patch.object(api,"hevc_usable",return_value=True):
             _,_,quality,codec,assignment,level=await self.view.rendition(stub(headers={}),self.entry,self.source.name,"4k_60")
             self.assertEqual((quality,codec,level),("4k_60","avc",0))
             h={"X-PowerBackdrop-Decoder":"hevc4k60","X-PowerBackdrop-Assignment":assignment,"X-PowerBackdrop-Fallback":"1"}
@@ -59,10 +59,10 @@ class PlaybackApi(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((quality,codec,level),("maximum","hevc",0))
     async def test_missing_or_failed_encoder_falls_back(self):
         h=stub(headers={"X-PowerBackdrop-Decoder":"hevc4k60"})
-        with patch.object(api,"hevc_available",return_value=False):
+        with patch.object(api,"hevc_usable",return_value=False):
             result=await self.view.rendition(h,self.entry,self.source.name,"4k_60")
             self.assertEqual(result[3],"avc")
-        with patch.object(api,"hevc_available",return_value=True):
+        with patch.object(api,"hevc_usable",return_value=True):
             self.runtime.videos.request.side_effect=[(None,"failed"),(self.source,"ready")]
             result=await self.view.rendition(h,self.entry,self.source.name,"4k_60")
             self.assertEqual(result[3],"avc")
