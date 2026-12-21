@@ -19,7 +19,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 BASE = "/api/powerbackdrop/manage"
 FRONTEND = "/powerbackdrop_assets"
-MODULE_URL = f"{FRONTEND}/panel.js?v=0.6.0b1"
+MODULE_URL = f"{FRONTEND}/panel.js?v=0.6.1b1"
 NO_STORE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 
 
@@ -103,9 +103,27 @@ class ManagerView(AdminView):
         super().__init__(runtime)
         self.sidebar = sidebar
 
+    def encoding_state(self):
+        videos = self.runtime.videos
+        return videos.snapshot() if hasattr(videos, "snapshot") else {"video_queue": len(videos.jobs),
+                                                                      "transcodes": [], "preparations": []}
+
+    def staged_devices(self, entries, qualities):
+        ids = {e.data[CONF_DEVICE_ID] for e in entries}
+        if not isinstance(qualities, dict) or set(qualities) != ids or any(
+                not isinstance(v, str) or v not in QUALITY_OPTIONS for v in qualities.values()):
+            raise ValueError("Choose a valid quality for every selected TV")
+        caps = getattr(self.runtime, "decoder_caps", {})
+        return {e.data[CONF_DEVICE_ID]: {"quality": qualities[e.data[CONF_DEVICE_ID]],
+                "resolution": e.data[CONF_RESOLUTION], "decoder": caps.get(e.data[CONF_DEVICE_ID])}
+                for e in entries}
+
     async def get(self, request):
         self.require_admin(request)
         runtime = self.runtime
+        if request.query.get("progress") == "1":
+            # Frequent dashboard polling must not scan/probe the media library.
+            return self.result(self.encoding_state())
         images = await runtime.hass.async_add_executor_job(image_metadata, runtime.root)
         devices = []
         for id_, entry in runtime.entries.items():
@@ -126,7 +144,7 @@ class ManagerView(AdminView):
             "sidebar_hidden": self.sidebar.hidden if self.sidebar else False,
             "quality_options": QUALITY_LABELS,
             "video_available": await runtime.hass.async_add_executor_job(tool_available),
-            "video_queue": len(runtime.videos.jobs),
+            **self.encoding_state(),
         })
 
     async def post(self, request):
@@ -152,13 +170,31 @@ class ManagerView(AdminView):
                 if action == "rescan":
                     await runtime.scan_locked()
                     return self.result({"ok": True})
+                if action == "transcode":
+                    entries = runtime.get_targets(data.get("device_ids"))
+                    name = data.get("wallpaper")
+                    if not is_video(name):
+                        raise ValueError("Select a video wallpaper to transcode")
+                    devices = self.staged_devices(entries, data.get("qualities"))
+                    batch = await runtime.videos.prepare(name, devices)
+                    return self.result({"preparation": batch}, 202 if batch["status"] == "processing" else 200)
                 if action == "apply":
                     entries = runtime.get_targets(data.get("device_ids"))
                     refresh = data.get("refresh", True)
                     if type(refresh) is not bool:
                         raise ValueError("Invalid refresh option")
-                    result = await runtime.apply_locked(entries, data.get("wallpaper"), refresh,
-                                                       data.get("launcher", "powerlauncher"))
+                    name = data.get("wallpaper")
+                    launcher = data.get("launcher", "powerlauncher")
+                    if "qualities" in data:
+                        qualities = data["qualities"]
+                        devices = self.staged_devices(entries, qualities)
+                        if is_video(name) and any(effective_quality(d["quality"], d["resolution"]) != "static"
+                                                  for d in devices.values()):
+                            await runtime.videos.verify_prepared(data.get("preparation_id"), name, devices)
+                        result = await runtime.apply_locked(entries, name, refresh, launcher, qualities=qualities)
+                    else:
+                        # Older API users and existing automation paths retain their behavior.
+                        result = await runtime.apply_locked(entries, name, refresh, launcher)
                     return self.result({"devices": result})
                 if action == "quality":
                     entries = runtime.get_targets(data.get("device_ids"))
@@ -181,6 +217,9 @@ class ManagerView(AdminView):
                         raise ValueError("This wallpaper is assigned to a TV. Apply a different image first.")
                     if any(name in s["images"] for s in runtime.schedules.rules):
                         raise ValueError("This wallpaper is used by a schedule. Edit or remove the schedule first.")
+                    if any(record.get("wallpaper") == name and key in runtime.videos.jobs
+                           for key, record in getattr(runtime.videos, "records", {}).items()):
+                        raise ValueError("This wallpaper is being transcoded; wait for encoding to finish")
                     await runtime.hass.async_add_executor_job(delete_image, runtime.root, name)
                     await runtime.scan_locked()
                     return self.result({"ok": True})

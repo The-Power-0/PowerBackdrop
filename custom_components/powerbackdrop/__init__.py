@@ -43,6 +43,7 @@ class Runtime:
     delivery: dict[str, dict] = field(default_factory=dict)
     refresh_status: dict[str, dict] = field(default_factory=dict)
     playback: dict[str, dict] = field(default_factory=dict)
+    decoder_caps: dict[str, str] = field(default_factory=dict)
     schedules: ScheduleManager = field(init=False)
     videos: VideoQueue = field(init=False)
 
@@ -99,7 +100,7 @@ class Runtime:
             result.append({"device_id": device, "title": entry.title, "refresh": status})
         return result
 
-    async def apply_locked(self, entries, filename, refresh=True, launcher="auto", strict=False):
+    async def apply_locked(self, entries, filename, refresh=True, launcher="auto", strict=False, qualities=None):
         if not isinstance(filename, str):
             raise HomeAssistantError("Choose a wallpaper")
         if launcher not in LAUNCHERS:
@@ -117,8 +118,10 @@ class Runtime:
         if filename != NONE and filename not in self.names:
             await self.scan_locked()
         for entry in entries:
-            self.hass.config_entries.async_update_entry(
-                entry, data={**entry.data, CONF_WALLPAPER: filename})
+            data = {**entry.data, CONF_WALLPAPER: filename}
+            if qualities is not None:
+                data[CONF_QUALITY] = qualities[entry.data[CONF_DEVICE_ID]]
+            self.hass.config_entries.async_update_entry(entry, data=data)
         async_dispatcher_send(self.hass, REFRESH_SIGNAL)
         if refresh and filename != NONE:
             return await self.request_refresh(entries, launcher)
@@ -204,6 +207,10 @@ class MediaView(WallpaperView):
 
     async def get(self, request, device_id):
         entry = self.entry(request, device_id)
+        capability = request.headers.get("X-PowerBackdrop-Decoder", "avc")
+        if capability not in ("hevc1080p60", "hevc4k60"):
+            capability = "avc"
+        self.runtime.decoder_caps[device_id] = capability
         name = entry.data.get(CONF_WALLPAPER, NONE)
         quality = effective_quality(entry.data.get(CONF_QUALITY, "auto"), entry.data[CONF_RESOLUTION])
         if not is_video(name) or quality == "static":
@@ -384,5 +391,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         runtime.entries.pop(device, None)
         runtime.delivery.pop(device, None)
         runtime.refresh_status.pop(device, None)
+        runtime.decoder_caps.pop(device, None)
+        runtime.playback.pop(device, None)
     return True
 

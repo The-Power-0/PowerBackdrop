@@ -31,12 +31,20 @@ const el = (tag, text, cls) => {
 const bytes = n => n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.ceil(n / 1024) + " KB";
 const stamp = value => value ? new Date(value).toLocaleString() : "Not yet";
 const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
+const selectionKey = qualities => JSON.stringify(Object.entries(qualities||{}).sort(([a],[b])=>a.localeCompare(b)));
+const timeLeft = seconds => seconds>=60?Math.floor(seconds/60)+"m "+Math.floor(seconds%60)+"s":Math.ceil(seconds)+"s";
+const effectiveQuality = (quality,resolution) => {
+  if(quality==="auto") return resolution==="4K"?"high":"performance";
+  if(resolution!=="4K") return ({ "4k_24":"1080p_24",maximum:"high","4k_45":"1080p_45","4k_60":"ultra"})[quality]||quality;
+  return quality;
+};
 
 class PowerBackdropPanel extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({mode: "open"});
-    this.model = {images: [], devices: [], schedules: []};
+    this.model = {images: [], devices: [], schedules: [], transcodes: [], preparations: []};
+    this.qualityDraft = new Map();
     this.selected = null;
     this.targets = new Set();
     this.page = 0;
@@ -69,16 +77,21 @@ class PowerBackdropPanel extends HTMLElement {
         this.reload().catch(() => {});
       }
     }, 15000);
+    this.progressTimer = setInterval(() => {
+      if(!this.busy&&!this.loading&&!this.progressLoading&&!document.hidden&&this._hass?.fetchWithAuth&&this.model.video_queue>0)
+        this.reloadProgress().catch(()=>{});
+    }, 1500);
   }
   disconnectedCallback() {
     clearInterval(this.timer);
+    clearInterval(this.progressTimer);
     this.clearImages();
     this.loaded = false;
   }
 
   build() {
     this.shadowRoot.innerHTML = `
-      <link rel="stylesheet" href="/powerbackdrop_assets/panel.css?v=0.5.1b1">
+      <link rel="stylesheet" href="/powerbackdrop_assets/panel.css?v=0.6.1b1">
       <header><ha-menu-button></ha-menu-button><ha-icon icon="mdi:wallpaper"></ha-icon><h1>PowerBackdrop</h1><span class="spacer"></span><button id="addDashboard">Add to dashboard</button><button id="sidebarToggle" hidden>Hide sidebar entry</button><button id="rescan">Rescan</button></header>
       <main>
         <div class="layout">
@@ -91,18 +104,23 @@ class PowerBackdropPanel extends HTMLElement {
             <div class="pagination" id="pagination"><button id="prev">Previous</button><span id="page" class="subtle"></span><button id="next">Next</button></div>
           </section>
           <section class="card">
-            <h2>Apply wallpaper</h2>
+            <h2>Prepare &amp; apply wallpaper</h2>
             <div id="preview" aria-label="Selected wallpaper"></div>
             <div class="toolbar"><h3>TVs</h3><span class="spacer"></span><button id="all">Select all</button><button id="none">Clear</button></div>
             <div id="devices" class="devices"></div>
             <div class="controls">
               <label><input type="checkbox" id="instant" checked> Request immediate refresh</label>
               <label class="field">Launcher <select id="launcher"><option value="powerlauncher">PowerLauncher</option><option value="auto">Auto detect</option><option value="arc">Arc (experimental)</option></select></label>
-              <div class="toolbar"><button class="primary" id="apply">Apply to selected TVs</button><button id="refresh">Refresh selected TVs</button><button id="clearAssignment">Clear assignment</button></div>
+              <div id="prepareStatus" class="prepare-status" hidden></div>
+              <div class="toolbar"><button class="primary" id="transcode" hidden>Transcode</button><button class="primary" id="apply">Apply to selected TVs</button><button id="refresh">Refresh selected TVs</button><button id="clearAssignment">Clear assignment</button></div>
               <div class="subtle">Delivery status reports the last plugin request, not what is currently visible on the TV. An offline TV retrieves its saved assignment when it reconnects.</div>
             </div>
           </section>
         </div>
+        <section class="card encoding" id="encodingSection" hidden>
+          <div class="schedule-head"><h2>FFmpeg encoding</h2><span class="spacer"></span><span class="subtle" id="encodingCount"></span><button id="resumePreparation" hidden>Resume preparation</button></div>
+          <div id="encodingJobs" class="encoding-jobs"></div>
+        </section>
         <section class="card schedules">
           <div class="schedule-head"><h2>Schedules &amp; rotations</h2><button class="primary" id="newRule">New schedule</button></div>
           <div id="rules" class="rules"></div>
@@ -156,9 +174,11 @@ class PowerBackdropPanel extends HTMLElement {
     });
     this.$("#cancelPlacement").onclick = () => this.$("#placement").close();
     this.$("#placementForm").onsubmit = e => { e.preventDefault(); this.savePlacement(); };
-    this.$("#all").onclick = () => { this.targets = new Set(this.model.devices.map(d => d.id)); this.renderDevices(); };
-    this.$("#none").onclick = () => { this.targets.clear(); this.renderDevices(); };
+    this.$("#all").onclick = () => { this.targets = new Set(this.model.devices.map(d => d.id)); this.renderDevices(); this.renderEncoding(); };
+    this.$("#none").onclick = () => { this.targets.clear(); this.renderDevices(); this.renderEncoding(); };
     this.$("#apply").onclick = () => this.apply();
+    this.$("#transcode").onclick = () => this.transcode();
+    this.$("#resumePreparation").onclick = () => this.resumePreparation();
     this.$("#refresh").onclick = () => this.refresh();
     this.$("#clearAssignment").onclick = () => {
       if (confirm("Clear the saved wallpaper assignment for the selected TVs? The launcher may retain its last cached image.")) {
@@ -179,6 +199,7 @@ class PowerBackdropPanel extends HTMLElement {
     this.renderPreview();
     this.renderDevices();
     this.renderRules();
+    this.renderEncoding();
   }
 
   async api(path = "", init = {}) {
@@ -210,6 +231,8 @@ class PowerBackdropPanel extends HTMLElement {
       const result = await (await this.api()).json();
       if (!this.isConnected) return;
       this.model = result;
+      // Draft qualities are local until Apply, not configuration writes.
+      for(const id of this.qualityDraft.keys()) if(!result.devices.some(d=>d.id===id)) this.qualityDraft.delete(id);
       this.$("#engine").textContent = result.video_available === undefined ? "" : result.video_available ? "Video processing ready · "+(result.video_queue||0)+" queued" : "FFmpeg unavailable · image wallpapers still work";
       const allowed = new Set(result.devices.map(d=>d.id));
       this.targets = new Set([...this.targets].filter(id=>allowed.has(id)));
@@ -220,7 +243,17 @@ class PowerBackdropPanel extends HTMLElement {
       }
       if (!same(old.devices,result.devices) || !same(old.quality_options,result.quality_options) || !this.renderedDevices) this.renderDevices();
       if (!same(old.schedules,result.schedules) || !this.renderedRules) this.renderRules();
+      this.renderEncoding();
       this.updateButtons();
+  }
+  async reloadProgress() {
+    this.progressLoading=true;
+    try {
+      const result=await (await this.api("?progress=1")).json();
+      if(!this.isConnected||this.loading||this.busy)return;
+      Object.assign(this.model,result);
+      this.renderEncoding();this.updateButtons();
+    } finally { this.progressLoading=false; }
   }
   async run(task) {
     if (this.busy) return;
@@ -309,7 +342,7 @@ class PowerBackdropPanel extends HTMLElement {
         for(const other of gallery.querySelectorAll("button")) {
           const yes=other===tile; other.classList.toggle("active",yes); other.setAttribute("aria-pressed",String(yes));
         }
-        this.renderPreview(); this.updateButtons();
+        this.renderPreview(); this.renderEncoding(); this.updateButtons();
       };
       gallery.append(tile);
     }
@@ -331,13 +364,66 @@ class PowerBackdropPanel extends HTMLElement {
     if(selected.kind==="video") container.append(el("div",selected.invalid?"Video unavailable":(selected.duration||"?")+" sec · "+(selected.width||"?")+" × "+(selected.height||"?")+" · "+bytes(selected.size)+" · server-generated poster","subtle"));
     this.updateButtons();
   }
+  selectedQualities() {
+    return Object.fromEntries(this.model.devices.filter(d=>this.targets.has(d.id)).map(d=>[d.id,this.qualityDraft.get(d.id)||d.quality||"auto"]));
+  }
+  needsTranscode() {
+    const selected=this.model.images.find(i=>i.name===this.selected);
+    return selected?.kind==="video"&&Object.values(this.selectedQualities()).some(q=>q!=="static");
+  }
+  matchingPreparation() {
+    const key=selectionKey(this.selectedQualities());
+    return (this.model.preparations||[]).find(b=>b.wallpaper===this.selected&&selectionKey(b.qualities)===key);
+  }
+  latestPreparation() {
+    return (this.model.preparations||[]).find(b=>this.model.images.some(i=>i.name===b.wallpaper)&&
+      Object.keys(b.qualities).every(id=>this.model.devices.some(d=>d.id===id)));
+  }
+  resumePreparation() {
+    const batch=this.latestPreparation();
+    if(!batch||this.busy)return;
+    this.selected=batch.wallpaper;
+    this.targets=new Set(Object.keys(batch.qualities));
+    for(const [id,quality] of Object.entries(batch.qualities)){
+      const saved=this.model.devices.find(d=>d.id===id)?.quality||"auto";
+      if(quality===saved)this.qualityDraft.delete(id);else this.qualityDraft.set(id,quality);
+    }
+    this.renderGallery();this.renderPreview();this.renderDevices();this.renderEncoding();
+    this.$("#preview").scrollIntoView({block:"nearest"});
+  }
+  renderEncoding() {
+    const jobs=this.model.transcodes||[];
+    const section=this.$("#encodingSection"), container=this.$("#encodingJobs");
+    section.hidden=!jobs.length;container.replaceChildren();
+    const resume=this.$("#resumePreparation");resume.hidden=!this.latestPreparation();resume.disabled=this.busy;
+    this.$("#encodingCount").textContent=(this.model.video_queue||0)+" active / queued";
+    const qualities=this.model.quality_options||QUALITIES;
+    const labels={queued:"Queued",encoding:"Encoding",validating:"Validating file",ready:"Ready",failed:"Failed",expired:"Cache expired"};
+    const batch=this.matchingPreparation();
+    for(const job of jobs) {
+      const row=el("div",undefined,"encoding-job"), head=el("div",undefined,"encoding-head");
+      const selected=batch?.jobs?.find(j=>j.key===job.key);
+      const name=el("div",job.wallpaper,"encoding-name");
+      const formats=(qualities[job.quality]||job.quality)+" · "+String(job.codec||"").toUpperCase();
+      head.append(name,el("span",labels[job.status]||job.status,"chip "+(job.status==="ready"?"good":job.status==="failed"?"warning":"")));
+      const detail=el("div",formats+(selected?" · "+selected.device_ids.map(id=>this.model.devices.find(d=>d.id===id)?.title||id).join(", "):""),"subtle");
+      const progress=el("progress");progress.max=100;progress.value=Number(job.percent)||0;
+      progress.setAttribute("aria-label",job.wallpaper+" "+formats+" encoding progress");
+      const stat=el("div",undefined,"encoding-metrics");
+      stat.append(el("span",Math.round(progress.value*10)/10+"%"),el("span",job.status==="ready"?(job.cached?"Cached":"Validated"):job.status==="queued"?"Waiting":job.status==="validating"?"Checking output":
+        job.status==="encoding"?[job.duration?((job.encoded_seconds||0).toFixed(1)+" / "+job.duration+"s"):"",job.speed?job.speed+"×":"",job.fps?job.fps+" FPS":"",job.eta_seconds!=null?"ETA "+timeLeft(job.eta_seconds):""].filter(Boolean).join(" · "):""));
+      row.append(head,detail,progress,stat);
+      if(job.error)row.append(el("div",job.error,"warning subtle"));
+      container.append(row);
+    }
+  }
   renderDevices() {
     const list=this.$("#devices"); list.replaceChildren(); this.renderedDevices=true;
     if(!this.model.devices.length) list.append(el("div","Add a PowerBackdrop TV in Settings → Devices & services.","empty"));
     const qualities=this.model.quality_options||QUALITIES;
     for(const device of this.model.devices) {
       const row=el("div",undefined,"device"),check=el("input"); check.type="checkbox"; check.setAttribute("aria-label","Select "+device.title); check.checked=this.targets.has(device.id);
-      check.onchange=()=>{if(check.checked)this.targets.add(device.id);else this.targets.delete(device.id);this.updateButtons();};
+      check.onchange=()=>{if(check.checked)this.targets.add(device.id);else this.targets.delete(device.id);this.renderEncoding();this.updateButtons();};
       const details=el("div",undefined,"details"), title=el("div",undefined,"device-title");
       title.append(el("span",device.title,"device-label"),el("span",device.resolution,"chip"));
       const assigned=el("div",undefined,"row-text"); assigned.append("Assigned: ",el("b",device.wallpaper===NONE?"None":device.wallpaper));
@@ -349,10 +435,20 @@ class PowerBackdropPanel extends HTMLElement {
       if(refresh.status) adb.append(" · "+({requested:"refresh requested",failed:"refresh failed",unavailable:"refresh unavailable"}[refresh.status]||refresh.status)+" "+stamp(refresh.at));
       const quality=el("select"); quality.setAttribute("aria-label","Video quality for "+device.title);
       for(const [key,name] of Object.entries(qualities)){const option=el("option",name);option.value=key;quality.append(option);}
-      quality.value=device.quality||"auto"; quality.disabled=this.busy;
-      quality.onchange=()=>this.run(async()=>{await this.change("quality",{device_ids:[device.id],quality:quality.value});this.notice("Video quality saved for "+device.title);});
+      quality.value=this.qualityDraft.get(device.id)||device.quality||"auto"; quality.disabled=this.busy;
       const qualityRow=el("label",undefined,"field"); qualityRow.append("Video quality ",quality);
-      if(device.effective_quality) qualityRow.append(el("span","Effective limit: "+(qualities[device.effective_quality]||device.effective_quality),"subtle"));
+      const qualityHint=el("span",undefined,"subtle");
+      const updateHint=()=>{
+        const effective=effectiveQuality(quality.value,device.resolution);
+        const saved=device.quality||"auto";
+        qualityHint.textContent="Effective limit: "+(qualities[effective]||effective)+(quality.value!==saved?" · staged (saved: "+(qualities[saved]||saved)+")":"");
+      };
+      quality.onchange=()=>{
+        if(quality.value===(device.quality||"auto"))this.qualityDraft.delete(device.id);
+        else this.qualityDraft.set(device.id,quality.value);
+        updateHint();this.renderEncoding();this.updateButtons();
+      };
+      updateHint();qualityRow.append(qualityHint);
       details.append(title,assigned,outcome,last,adb,qualityRow);
       if(delivery.codec) details.append(el("div","Delivered: "+(qualities[delivery.quality]||delivery.quality)+" · "+delivery.codec.toUpperCase()+(delivery.fallback?" · fallback "+delivery.fallback:""),"subtle"));
       const perf=device.playback||{};
@@ -372,12 +468,27 @@ class PowerBackdropPanel extends HTMLElement {
   updateButtons() {
     if (!this.menu) return;
     const count=this.targets.size;
+    this.$("#resumePreparation").disabled=this.busy;
     const toggle=this.$("#sidebarToggle");
     const known=typeof this.model.sidebar_hidden==="boolean";
     toggle.hidden=!known||(!this.hasAttribute("embedded")&&!this.model.sidebar_hidden);
     toggle.textContent=this.model.sidebar_hidden?"Show sidebar entry":"Hide sidebar entry";
     toggle.disabled=this.busy;
-    this.$("#apply").disabled=this.busy||!this.selected||!count;
+    const needs=this.needsTranscode(), batch=needs?this.matchingPreparation():null;
+    const transcode=this.$("#transcode"), status=this.$("#prepareStatus");
+    transcode.hidden=!needs;transcode.disabled=this.busy||!count||this.model.video_available===false||batch?.status==="processing";
+    transcode.textContent=batch?.status==="processing"?"Transcoding…":batch?.status==="failed"?"Retry transcode":batch?.status==="ready"?"Transcode again":"Transcode";
+    status.hidden=!needs;status.replaceChildren();
+    if(needs){
+      const ready=batch?.status==="ready", working=batch?.status==="processing";
+      status.append(el("div",ready?"Ready to apply · all renditions validated":working?"Preparing renditions · "+batch.percent+"%":batch?.status==="failed"?"Preparation incomplete · retry or change quality":"Select quality for each TV, then transcode before applying.",ready?"good":batch?.status==="failed"?"warning":"subtle"));
+      if(batch){
+        const progress=el("progress");progress.max=100;progress.value=batch.percent;progress.setAttribute("aria-label","Overall rendition preparation");status.append(progress);
+        status.append(el("div",batch.jobs.filter(j=>j.status==="ready").length+" / "+batch.jobs.length+" renditions ready · TV assignments unchanged","subtle"));
+      }
+      if(!ready&&!working&&this.model.video_available===false)status.append(el("div","FFmpeg is unavailable.","warning"));
+    }
+    this.$("#apply").disabled=this.busy||!this.selected||!count||(needs&&batch?.status!=="ready");
     this.$("#apply").textContent=count?"Apply to "+count+" TV"+(count===1?"":"s"):"Apply to selected TVs";
     this.$("#refresh").disabled=this.busy||!count;
     this.$("#clearAssignment").disabled=this.busy||!count;
@@ -472,9 +583,24 @@ class PowerBackdropPanel extends HTMLElement {
     this.notice(prefix+(requested.length?" "+requested.length+" refresh request"+(requested.length===1?"":"s")+" sent.":"")+
       (failed.length?" Refresh unavailable or failed: "+failed.map(d=>d.title).join(", ")+".":""),failed.length>0);
   }
+  transcode() {
+    if(!this.needsTranscode()||this.$("#transcode").disabled)return;
+    const wallpaper=this.selected,device_ids=[...this.targets],qualities=this.selectedQualities();
+    this.run(async()=>{
+      const {preparation}=await this.change("transcode",{wallpaper,device_ids,qualities});
+      this.model.preparations=[preparation,...(this.model.preparations||[]).filter(b=>b.id!==preparation.id)];
+      this.notice(preparation.status==="ready"?"All renditions are already prepared. Apply when ready.":"Encoding queued. TVs retain their current wallpapers and quality until you apply.");
+    });
+  }
   apply() {
-    this.run(async()=>{ const result=await this.change("apply",{wallpaper:this.selected,device_ids:[...this.targets],refresh:this.$("#instant").checked,launcher:this.$("#launcher").value});
-      this.reportDevices(result,"Wallpaper saved for "+result.devices.length+" TV"+(result.devices.length===1?"":"s")+"."); });
+    if(this.$("#apply").disabled)return;
+    const wallpaper=this.selected,device_ids=[...this.targets],qualities=this.selectedQualities();
+    const preparation_id=this.matchingPreparation()?.id;
+    this.run(async()=>{
+      const result=await this.change("apply",{wallpaper,device_ids,qualities,preparation_id,refresh:this.$("#instant").checked,launcher:this.$("#launcher").value});
+      for(const id of device_ids)this.qualityDraft.delete(id);
+      this.reportDevices(result,"Wallpaper and quality saved for "+result.devices.length+" TV"+(result.devices.length===1?"":"s")+".");
+    });
   }
   refresh() {
     this.run(async()=>{ const result=await this.change("refresh",{device_ids:[...this.targets],launcher:this.$("#launcher").value}); this.reportDevices(result,"Refresh processed."); });

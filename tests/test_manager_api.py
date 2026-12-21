@@ -85,9 +85,9 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
             async_register_static_paths=AsyncMock(), register_view=Mock())))
         await async_register_manager(runtime)
         components.frontend.add_extra_js_url.assert_called_once_with(
-            runtime.hass, "/powerbackdrop_assets/panel.js?v=0.6.0b1")
+            runtime.hass, "/powerbackdrop_assets/panel.js?v=0.6.1b1")
         args = components.frontend.async_register_built_in_panel.call_args.kwargs
-        self.assertEqual(args["config"]["_panel_custom"]["module_url"], "/powerbackdrop_assets/panel.js?v=0.6.0b1")
+        self.assertEqual(args["config"]["_panel_custom"]["module_url"], "/powerbackdrop_assets/panel.js?v=0.6.1b1")
         self.assertTrue(args["require_admin"])
         self.assertEqual(runtime.hass.http.register_view.call_count, 3)
 
@@ -143,6 +143,36 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
         response=await view.post(request(self.admin,json.dumps(data).encode()))
         self.assertEqual(response.status,200)
         self.runtime.apply_locked.assert_awaited_once_with([self.entry],"Winter.png",True,"powerlauncher")
+
+    async def test_transcode_and_staged_apply_do_not_mutate_before_ready(self):
+        view=ManagerView(self.runtime)
+        self.runtime.videos.prepare=AsyncMock(return_value={"id":"batch","status":"processing"})
+        self.runtime.videos.verify_prepared=AsyncMock(side_effect=ValueError("Renditions are not ready"))
+        data={"wallpaper":"Loop.mp4","device_ids":["game"],"qualities":{"game":"ultra"}}
+        response=await view.post(request(self.admin,json.dumps({**data,"action":"transcode"}).encode()))
+        self.assertEqual(response.status,202)
+        self.runtime.videos.prepare.assert_awaited_once_with("Loop.mp4",{"game":{"quality":"ultra","resolution":"1080p","decoder":None}})
+        self.runtime.hass.config_entries.async_update_entry.assert_not_called()
+        self.runtime.request_refresh.assert_not_awaited()
+        self.runtime.apply_locked.assert_not_awaited()
+        response=await view.post(request(self.admin,json.dumps({**data,"action":"apply","preparation_id":"batch"}).encode()))
+        self.assertEqual(response.status,400)
+        self.runtime.apply_locked.assert_not_awaited()
+        self.runtime.videos.verify_prepared.side_effect=None
+        response=await view.post(request(self.admin,json.dumps({**data,"action":"apply","preparation_id":"batch"}).encode()))
+        self.assertEqual(response.status,200)
+        self.runtime.apply_locked.assert_awaited_once_with([self.entry],"Loop.mp4",True,"powerlauncher",qualities={"game":"ultra"})
+        invalid=await view.post(request(self.admin,json.dumps({**data,"action":"transcode","qualities":{"other":"ultra"}}).encode()))
+        self.assertEqual(invalid.status,400)
+
+    async def test_progress_poll_skips_library_scan(self):
+        view=ManagerView(self.runtime)
+        self.runtime.videos.snapshot=lambda:{"video_queue":1,"transcodes":[{"status":"encoding","percent":41}],"preparations":[]}
+        with patch("powerbackdrop.panel.image_metadata",side_effect=AssertionError("Unexpected library scan")):
+            response=await view.get(request(self.admin,query={"progress":"1"}))
+        self.assertEqual(json.loads(response.text)["transcodes"][0]["percent"],41)
+        with self.assertRaises(web.HTTPForbidden):
+            await view.get(request(None,query={"progress":"1"}))
 
     async def test_quality_is_device_scoped(self):
         view=ManagerView(self.runtime)
