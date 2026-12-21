@@ -105,3 +105,15 @@ dialog .toolbar { margin: 0; justify-content: flex-end; }
   header h1 { font-size: 18px; }
   header button { padding: 8px 10px; font-size: 13px; }
 }
+
+/* Real FFmpeg progress, with native accessible progress bars. */
+.prepare-status { display:grid; gap:6px; padding:10px; border:1px solid var(--line); border-radius:10px; }
+.encoding { margin-top:20px; }
+.encoding-jobs { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr)); gap:10px; }
+.encoding-job { display:grid; gap:7px; min-width:0; border:1px solid var(--line); border-radius:12px; padding:12px; }
+.encoding-head { display:flex; align-items:start; justify-content:space-between; gap:8px; }
+.encoding-name { font-weight:600; overflow-wrap:anywhere; min-width:0; }
+progress { width:100%; height:10px; accent-color:var(--accent); border:0; border-radius:8px; overflow:hidden; background:var(--line); }
+progress::-webkit-progress-bar { background:var(--line); border-radius:8px; }
+progress::-webkit-progress-value { background:linear-gradient(90deg,var(--accent),var(--violet)); border-radius:8px; }
+.encoding-metrics { display:flex; flex-wrap:wrap; justify-content:space-between; gap:5px 12px; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }

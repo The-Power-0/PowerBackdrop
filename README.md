@@ -3,7 +3,7 @@
 
 [![Validate](https://github.com/The-Power-0/PowerBackdrop/actions/workflows/validate.yml/badge.svg)](https://github.com/The-Power-0/PowerBackdrop/actions/workflows/validate.yml)
 
-**0.6.0 Beta** · Independent Home Assistant custom integration for centralized wallpapers with [PowerBackdrop-Plugin](https://github.com/The-Power-0/PowerBackdrop-Plugin), a native PowerLauncher and Arc Launcher wallpaper provider.
+**0.6.1 Beta** · Independent Home Assistant custom integration for centralized wallpapers with [PowerBackdrop-Plugin](https://github.com/The-Power-0/PowerBackdrop-Plugin), a native PowerLauncher and Arc Launcher wallpaper provider.
 
 ## Features
 
@@ -28,7 +28,7 @@ If using a version of HA or HACS with prerelease filtering, enable beta/prerelea
 
 ## Use PowerBackdrop inside an existing dashboard
 
-PowerBackdrop can also run as a full-width tab on any existing editable Home Assistant dashboard. After upgrading to v0.6.0b1, restart HA and refresh your browser/app.
+PowerBackdrop can also run as a full-width tab on any existing editable Home Assistant dashboard. After upgrading to v0.6.1b1, restart HA and refresh your browser/app.
 
 1. Open the PowerBackdrop sidebar panel.
 2. Click **Add to dashboard** and choose an existing storage dashboard.
@@ -51,7 +51,7 @@ The placement wizard does not convert generated dashboards, edit YAML dashboards
 
 ## Manage wallpapers
 
-After installing or updating to **0.6.0 Beta**, restart Home Assistant and refresh the browser/app. Open **PowerBackdrop** in the sidebar (administrators only).
+After installing or updating to **0.6.1 Beta**, restart Home Assistant and refresh the browser/app. Open **PowerBackdrop** in the sidebar (administrators only).
 
 1. **Upload media**: select JPEG, PNG, WebP, MP4, M4V, MOV, MKV, WebM, AVI or GIF files, or drag and drop them. Each original is stored once on the HA server, and thumbnails are generated on demand. Each TV receives only its selected rendition.
 2. Select an image in the gallery, choose one or more TVs, then press **Apply**. Immediate refresh defaults to PowerLauncher and requires the configured Android Debug Bridge media player. Auto detection and an experimental Arc command are available.
@@ -102,7 +102,7 @@ data:
 
 The refresh action does not confirm the wallpaper is visible. Auto targets PowerLauncher if installed and otherwise sends the proposed Arc command. To apply and request a refresh in one action, set `refresh: true` in `powerbackdrop.apply_wallpaper`; optionally set `launcher: powerlauncher` or `launcher: arc` explicitly. A refresh failure does not roll back a successfully saved wallpaper selection. Stock Arc 1.3.0 polls approximately every 30 minutes; the proposed on-demand command is tracked in [Arc Launcher issue #139](https://github.com/meddouribadis/arclauncher/issues/139). Changing a selection in HA does not itself launch Arc or interrupt playback.
 
-## Video wallpapers — 0.6.0 Beta
+## Video wallpapers — 0.6.1 Beta
 
 Install [PowerLauncher 0.9.7 Beta](https://github.com/The-Power-0/PowerLauncher/releases/tag/v0.9.7-beta) and [PowerBackdrop Plugin 0.6.0 Beta](https://github.com/The-Power-0/PowerBackdrop-Plugin/releases/tag/v0.6.0-beta) for the optimized engine. Earlier video-capable launchers retain AVC delivery; older launchers receive a static poster. JPEG wallpapers work without FFmpeg.
 
@@ -116,7 +116,7 @@ sudo docker exec homeassistant ffmpeg -encoders | grep libx264
 
 No extra Docker service, GPU access or custom server is required. If the executables are missing, videos are disabled until a supported FFmpeg installation is available inside the HA environment. The dashboard reports availability.
 
-Upload a video or GIF, choose a TV's video quality in the manager (or its plugin settings), and apply the wallpaper just like a picture. The server processes one job at a time at reduced priority with two encoding threads. It produces muted H.264 or negotiated HEVC Main MP4, yuv420p, at capped resolution/bitrate/frame rate, plus a poster. HEVC requires libx265 in the existing FFmpeg build; AVC remains available if missing or an HEVC encode fails. The first TV retrieval negotiates the rendition instead of pre-encoding an unused variant. Identical source/profile combinations reuse the rendition; no continuous transcoding or streaming. Automatic selects 720p/15fps for 1080p TVs and 1080p/30fps for 4K TVs. The Home Assistant manager now offers all combinations of 720p, 1080p and 4K with 24, 30, 45 and 60 FPS, plus Automatic, Static only, 480p/15 FPS and 720p/15 FPS. Existing saved quality profiles are retained. The updated Android plugin offers all the same profile combinations.
+Upload a video or GIF, select it in the library, choose TVs and stage a video quality per TV in the manager. Press **Transcode** to prepare the selected wallpaper for those exact TV quality choices. This does not modify either the saved quality or assignment and does not send a TV refresh. Watch real FFmpeg progress in the dashboard: percent, encoded time, encoding FPS, speed, and estimated remaining time; jobs then validate their outputs. **Apply** becomes available when the prepared renditions are ready. It saves the staged qualities and wallpaper together and optionally requests refresh. Still images and Static only selections do not require a transcode. The existing plugin quality settings and automatic/scheduled assignments continue to work independently. The server processes one job at a time at reduced priority with two encoding threads. It produces muted H.264 or negotiated HEVC Main MP4, yuv420p, at capped resolution/bitrate/frame rate, plus a poster. HEVC requires libx265 in the existing FFmpeg build; AVC remains available if missing or an HEVC encode fails. Manual transcode uses the last capability advertised by each authenticated TV; for unknown clients it prepares AVC and HEVC when the latter is available. Identical source, profile and codec combinations are deduplicated, including across TVs, and cached outputs are reused. Existing automation and plugin-triggered assignments can still encode on first retrieval. No continuous transcoding or streaming. Automatic selects 720p/15fps for 1080p TVs and 1080p/30fps for 4K TVs. The Home Assistant manager now offers all combinations of 720p, 1080p and 4K with 24, 30, 45 and 60 FPS, plus Automatic, Static only, 480p/15 FPS and 720p/15 FPS. Existing saved quality profiles are retained. The updated Android plugin offers all the same profile combinations.
 
 | Resolution | Frame-rate options |
 | --- | --- |
@@ -125,6 +125,8 @@ Upload a video or GIF, choose a TV's video quality in the manager (or its plugin
 | 4K (experimental) | 24, 30, 45, 60 FPS |
 
 Each selection is a maximum, not a forced output: no upscaling or frame interpolation, and aspect ratio is preserved. If a TV is registered as 1080p, a selected 4K profile is capped at 1080p at the same frame rate, as shown by the effective limit in the manager. Prefer the lower profiles on Fire TV Stick Lite. 4K/45 and 4K/60 may exceed device decoder capabilities or the server's encode budget; test on the 4K device first. 4K encoding has a bounded ten-minute timeout; lower profiles retain the four-minute limit.
+
+The dashboard polls lightweight queue status about every 1.5 seconds while jobs are active; it does not re-scan the library on each progress poll. Queue jobs continue if you leave the dashboard; use **Resume preparation** to recover the latest plan. The progress is in-memory; after restarting HA, transcode again to reuse completed cached outputs. If a source, target quality or device capability changes, or cached files are evicted, prepare again. Failed encodes are reported and can be retried, without changing the TVs. The manual workflow prepares the selected video, not every file in the library.
 
 Each output is limited to 80 MiB, with a 1 GiB server rendition cache. The TV downloads and verifies only its current selected rendition, then loops it locally while Home is visible; old media remains until the replacement is ready. Posters provide fallback while preparing or on playback failure. The UI distinguishes processing/delivery status from separate timestamped renderer metrics reported by PowerLauncher 0.9.7. A missing ADB refresh falls back to normal provider polling. Device-specific authorization applies to media, poster and quality endpoints.
 

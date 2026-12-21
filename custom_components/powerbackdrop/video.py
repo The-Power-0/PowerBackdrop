@@ -14,6 +14,8 @@ import subprocess
 import tempfile
 import time
 import re
+import selectors
+import math
 
 _LOGGER = logging.getLogger(__name__)
 VIDEO_EXTENSIONS = frozenset({".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".gif"})
@@ -21,6 +23,9 @@ MAX_VIDEO_BYTES = 256 * 1024 * 1024
 MAX_RENDITION_BYTES = 80 * 1024 * 1024
 MAX_DURATION = 120
 CACHE_BYTES = 1024 * 1024 * 1024
+MAX_JOBS = 12
+MAX_PREPARATIONS = 12
+RECENT_JOBS = 24
 # width, height, maximum frames per second, peak video bitrate in kbps
 PROFILES = {
     "ultra_low": (854, 480, 15, 500),
@@ -229,7 +234,125 @@ def prune(root, retain):
             total -= size
 
 
-def encode(root, name, quality, key, codec="avc"):
+def progress_fields(block, duration):
+    """FFmpeg reports microseconds, including the historical out_time_ms field.
+    Cap at 99% until output validation and the atomic rename have completed."""
+    def number(key, default=0):
+        try:
+            value = float(block.get(key, default))
+            return value if math.isfinite(value) and value >= 0 else default
+        except (TypeError, ValueError):
+            return default
+
+    elapsed = min(duration, number("out_time_us", number("out_time_ms")) / 1_000_000)
+    try:
+        speed = float(block.get("speed", "").rstrip("x").strip())
+        if not math.isfinite(speed) or speed <= 0:
+            speed = 0
+    except (ValueError, AttributeError):
+        speed = 0
+    return {"percent": min(99, round(100 * elapsed / duration, 1)),
+            "encoded_seconds": round(elapsed, 2), "duration": duration,
+            "frame": int(number("frame")), "fps": round(number("fps"), 1),
+            "speed": round(speed, 2), "bytes": int(number("total_size")),
+            "eta_seconds": min(86400, math.ceil((duration-elapsed) / speed)) if speed else None}
+
+
+def run_encoding(args, timeout, duration, report):
+    """Drain FFmpeg's machine-readable progress without blocking on a line or
+    filling a stderr pipe. Reap the process on every exit, including timeout."""
+    executable = shutil.which("ffmpeg")
+    if not executable:
+        raise ValueError("FFmpeg is required inside Home Assistant")
+    command = [executable, "-progress", "pipe:1", "-nostats", "-stats_period", "0.5", *args]
+    nice = shutil.which("nice")
+    if nice:
+        command = [nice, "-n", "10", *command]
+    deadline = time.monotonic() + timeout
+    with tempfile.TemporaryFile() as stderr:
+        try:
+            proc = subprocess.Popen(command, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=stderr)
+        except OSError as exc:
+            raise ValueError("Could not start FFmpeg") from exc
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(proc.stdout, selectors.EVENT_READ)
+                pending = b""
+                block = {}
+                last_update = 0.0
+                while selector.get_map():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise ValueError("FFmpeg exceeded the encoding time limit")
+                    if not selector.select(min(0.5, remaining)):
+                        continue
+                    chunk = os.read(proc.stdout.fileno(), 65536)
+                    if not chunk:
+                        selector.unregister(proc.stdout)
+                        break
+                    pending += chunk
+                    lines = pending.split(b"\n")
+                    pending = lines.pop()
+                    # FFmpeg emits short key=value lines; guard partial lines.
+                    if len(pending) > 8192:
+                        pending = b""
+                    for raw in lines:
+                        key, sep, value = raw.decode(errors="replace").partition("=")
+                        if not sep:
+                            continue
+                        block[key.strip()] = value.strip()
+                        if key == "progress":
+                            now = time.monotonic()
+                            if report and (now-last_update >= 0.5 or value.strip() == "end"):
+                                report(progress_fields(block, duration))
+                                last_update = now
+                            block.clear()
+            if proc.wait(timeout=max(0.01, deadline-time.monotonic())) != 0:
+                stderr.seek(0, os.SEEK_END)
+                stderr.seek(max(0, stderr.tell()-800))
+                _LOGGER.debug("FFmpeg encode failed: %s", stderr.read().decode(errors="replace"))
+                raise ValueError("FFmpeg encoding failed; see Home Assistant logs")
+        except subprocess.TimeoutExpired as exc:
+            raise ValueError("FFmpeg exceeded the encoding time limit") from exc
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            proc.stdout.close()
+
+
+def preparation_plan(root, name, devices):
+    """One source and unique target rendition specs. An unknown client gets
+    both possible codecs, so its first retrieval cannot surprise the dashboard."""
+    source = safe_video(root, name)
+    info = probe(source)
+    available = hevc_available()
+    specs = {}
+    for id_, device in sorted(devices.items()):
+        quality = effective_quality(device["quality"], device["resolution"])
+        if quality == "static":
+            continue
+        capability = device.get("decoder")
+        if capability is None:
+            codecs = ("avc", "hevc") if available else ("avc",)
+        else:
+            _, codec = playback_profile(quality, capability, 0)
+            codecs = (codec if available else "avc",)
+        for codec in codecs:
+            key = rendition_key(source, quality, codec)
+            spec = specs.setdefault(key, {"key": key, "wallpaper": name, "quality": quality,
+                                         "codec": codec, "duration": info["duration"], "device_ids": []})
+            spec["device_ids"].append(id_)
+    if len(specs) > MAX_JOBS:
+        raise ValueError("Choose fewer TV quality profiles (maximum 12 unique renditions)")
+    return {"wallpaper": name, "source": rendition_key(source, "prepare"),
+            "qualities": {id_: d["quality"] for id_, d in sorted(devices.items())},
+            "resolutions": {id_: d["resolution"] for id_, d in sorted(devices.items())},
+            "specs": specs, "cached": {key for key in specs if existing(root, key)}}
+
+
+def encode(root, name, quality, key, codec="avc", report=None):
     source = safe_video(root, name)
     if rendition_key(source, quality, codec) != key:
         raise ValueError("Video changed while queued")
@@ -254,14 +377,16 @@ def encode(root, name, quality, key, codec="avc"):
                     + ("level-idc=5.1" if h == 2160 else "level-idc=4.1")]
                    if codec == "hevc" else
                    ["-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "23"])
-        _run("ffmpeg", ["-y", "-v", "error", "-nostdin", "-threads", "2", *_input(source),
+        run_encoding(["-y", "-v", "error", "-nostdin", "-threads", "2", *_input(source),
             "-map", "0:V:0", "-an", "-sn", "-dn", "-map_metadata", "-1", "-map_chapters", "-1",
             "-t", str(MAX_DURATION), "-filter_threads", "1", "-vf", f"{_scale(w,h)},fps={fps:.4f}",
             *encoder,
             "-maxrate", f"{rate}k", "-bufsize", f"{rate*2}k",
             "-pix_fmt", "yuv420p", "-profile:v", "main", "-g", str(max(1, round(fps*2))),
             "-movflags", "+faststart", "-f", "mp4", "-fs", str(MAX_RENDITION_BYTES), str(temp)],
-            600 if h == 2160 else 240)
+            600 if h == 2160 else 240, info["duration"], report)
+        if report:
+            report({"status": "validating", "percent": 99, "eta_seconds": None})
         if not 0 < temp.stat().st_size < MAX_RENDITION_BYTES:
             raise ValueError("Optimized video exceeds cache limit")
         out = probe(temp)
@@ -279,12 +404,35 @@ def encode(root, name, quality, key, codec="avc"):
 
 
 class VideoQueue:
-    """One encode at a time, deduplicated; request handlers never wait for encoding."""
+    """One encode at a time, deduplicated, with bounded HA-loop-owned progress."""
     def __init__(self, runtime):
         self.runtime = runtime
         self.slots = asyncio.Semaphore(1)
         self.jobs = {}
         self.errors = {}
+        self.records = {}
+        self.preparations = {}
+
+    def _record(self, key, name, quality, codec, status, **values):
+        self.records[key] = {"key": key, "wallpaper": name, "quality": quality,
+                             "codec": codec, "status": status,
+                             "percent": 100 if status == "ready" else 0, **values}
+
+    def _trim(self):
+        # Keep active jobs and all tracked preparation references. Bound history
+        # independently from the on-disk rendition cache.
+        keep = set(self.jobs)
+        for batch in self.preparations.values():
+            keep.update(batch["keys"])
+        recent = list(self.records)[-RECENT_JOBS:]
+        keep.update(recent)
+        self.records = {key: value for key, value in self.records.items() if key in keep}
+
+    def _start(self, key, name, quality, codec, duration=None):
+        self.errors.pop(key, None)
+        self._record(key, name, quality, codec, "queued", duration=duration)
+        self.jobs[key] = asyncio.create_task(self._encode(name, quality, key, codec))
+        self._trim()
 
     async def request(self, name, quality, codec="avc"):
         root = self.runtime.root
@@ -298,17 +446,107 @@ class VideoQueue:
         if self.errors.get(key, 0) > time.monotonic():
             return None, "failed"
         self.errors = {k: v for k, v in self.errors.items() if v > time.monotonic()}
-        if len(self.jobs) >= 12:
+        if len(self.jobs) >= MAX_JOBS:
             return None, "processing"
-        self.jobs[key] = asyncio.create_task(self._encode(name, quality, key, codec))
+        self._start(key, name, quality, codec)
         return None, "processing"
+
+    async def prepare(self, name, devices):
+        plan = await self.runtime.hass.async_add_executor_job(preparation_plan, self.runtime.root, name, devices)
+        specs = plan["specs"]
+        self.errors = {k: v for k, v in self.errors.items() if v > time.monotonic()}
+        pending = set(specs) - plan["cached"] - set(self.jobs)
+        if len(self.jobs) + len(pending) > MAX_JOBS:
+            raise ValueError("Encoding queue is full; try again when current jobs finish")
+        # Same source, TVs, qualities and rendition keys reuse one batch.
+        identifier = hashlib.sha256(json.dumps([plan["source"], plan["qualities"],
+            plan["resolutions"], sorted(specs)], sort_keys=True).encode()).hexdigest()[:24]
+        if identifier not in self.preparations and len(self.preparations) >= MAX_PREPARATIONS:
+            # Do not discard in-progress plans; completed/failed plans may be re-created.
+            old = next((key for key, batch in self.preparations.items()
+                        if not any(k in self.jobs for k in batch["keys"])), None)
+            if old is None:
+                raise ValueError("Too many preparations are active; try again later")
+            del self.preparations[old]
+        batch = {"id": identifier, "wallpaper": name, "source": plan["source"],
+                 "qualities": plan["qualities"], "resolutions": plan["resolutions"],
+                 "keys": list(specs), "devices": {key: spec["device_ids"] for key, spec in specs.items()}}
+        self.preparations.pop(identifier, None)
+        self.preparations[identifier] = batch
+        # The entire plan fits before queueing any new work.
+        for key, spec in specs.items():
+            if key in plan["cached"]:
+                self._record(key, name, spec["quality"], spec["codec"], "ready",
+                             duration=spec["duration"], cached=True)
+            elif key not in self.jobs:
+                # Explicitly retry failed encodes without waiting for the normal
+                # automatic retry cooldown. Never interrupt a running job.
+                self._start(key, name, spec["quality"], spec["codec"], spec["duration"])
+        self._trim()
+        return self.batch_status(batch)
+
+    async def verify_prepared(self, identifier, name, devices):
+        if not isinstance(identifier, str):
+            raise ValueError("Transcode the selected video before applying it")
+        batch = self.preparations.get(identifier)
+        if not batch:
+            raise ValueError("Preparation expired; transcode the selection again")
+        plan = await self.runtime.hass.async_add_executor_job(preparation_plan, self.runtime.root, name, devices)
+        if (batch["wallpaper"] != name or batch["source"] != plan["source"]
+                or batch["qualities"] != plan["qualities"] or batch["resolutions"] != plan["resolutions"]
+                or not set(plan["specs"]).issubset(batch["keys"])):
+            raise ValueError("Selection, source or decoder capability changed; transcode again")
+        missing = set(plan["specs"]) - plan["cached"]
+        if missing:
+            for key in missing - set(self.jobs):
+                if self.records.get(key, {}).get("status") == "ready":
+                    self.records[key].update(status="expired", percent=0, error="Cached rendition was removed")
+            raise ValueError("Renditions are not ready; transcode or wait for encoding to finish")
+
+    def batch_status(self, batch):
+        rows = []
+        for key in batch["keys"]:
+            row = self.records.get(key, {"key": key, "status": "expired", "percent": 0})
+            rows.append({**row, "device_ids": batch["devices"][key]})
+        statuses = {row["status"] for row in rows}
+        active = bool(statuses & {"queued", "encoding", "validating"})
+        status = "processing" if active else "ready" if not statuses or statuses == {"ready"} else "failed"
+        return {"id": batch["id"], "wallpaper": batch["wallpaper"], "qualities": batch["qualities"],
+                "status": status, "percent": round(sum(r["percent"] for r in rows) / len(rows), 1) if rows else 100,
+                "jobs": rows}
+
+    def snapshot(self):
+        records = list(self.records.values())
+        jobs = [dict(r) for r in records if r["key"] in self.jobs]
+        jobs += [dict(r) for r in reversed(records) if r["key"] not in self.jobs][:RECENT_JOBS]
+        return {"video_queue": len(self.jobs), "transcodes": jobs,
+                "preparations": [self.batch_status(b) for b in reversed(list(self.preparations.values()))]}
+
+    def _progress(self, key, values):
+        record = self.records.get(key)
+        if record is not None and key in self.jobs:
+            if "percent" in values:
+                values = {**values, "percent": max(record["percent"], values["percent"])}
+            record.update(values)
 
     async def _encode(self, name, quality, key, codec):
         try:
             async with self.slots:
-                await self.runtime.hass.async_add_executor_job(encode, self.runtime.root, name, quality, key, codec)
+                self._progress(key, {"status": "encoding"})
+                loop = asyncio.get_running_loop()
+                def report(values):
+                    try:
+                        loop.call_soon_threadsafe(self._progress, key, values)
+                    except RuntimeError:
+                        pass  # HA is shutting down
+                await self.runtime.hass.async_add_executor_job(encode, self.runtime.root, name, quality, key, codec, report)
+                self._progress(key, {"status": "ready", "percent": 100, "eta_seconds": None})
         except Exception as exc:
             self.errors[key] = time.monotonic() + (3600 if codec == "hevc" else 120)
+            if len(self.errors) > 128:
+                self.errors.pop(min(self.errors, key=self.errors.get), None)
+            self._progress(key, {"status": "failed", "error": str(exc)[:160] if isinstance(exc, ValueError) else "Encoding failed; see Home Assistant logs", "eta_seconds": None})
             _LOGGER.warning("PowerBackdrop video encoding failed for %s (%s/%s): %s", name, quality, codec, exc)
         finally:
             self.jobs.pop(key, None)
+            self._trim()
