@@ -10,7 +10,7 @@ from PIL import Image
 
 package = sys.modules.setdefault("powerbackdrop", types.ModuleType("powerbackdrop"))
 package.__path__ = [str(Path(__file__).resolve().parents[1] / "custom_components" / "powerbackdrop")]
-from powerbackdrop.library import upload_image, delete_image, thumbnail_jpeg, image_metadata
+from powerbackdrop.library import upload_image, delete_image, thumbnail_jpeg, image_metadata, library_usage
 from powerbackdrop.schedule_rules import clean_schedule, is_due, season_days
 
 
@@ -39,6 +39,34 @@ class ManagementLibraryTests(unittest.TestCase):
             self.assertEqual((root / "Winter.png").read_bytes(), raw)
             delete_image(root, "Winter.png")
             self.assertEqual(list(root.iterdir()), [])
+
+    def test_library_usage_and_delete_only_matching_renditions(self):
+        from powerbackdrop.video import rendition_key
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "Loop.mp4"
+            source.write_bytes(b"original")
+            other = root / "Other.mp4"
+            other.write_bytes(b"other")
+            cache = root / ".powerbackdrop-cache"
+            cache.mkdir()
+            avc = cache / (rendition_key(source, "high", "avc") + ".mp4")
+            hevc = cache / (rendition_key(source, "ultra", "hevc") + ".mp4")
+            keep = cache / (rendition_key(other, "high", "hevc") + ".mp4")
+            for file, count in ((avc, 10), (hevc, 20), (keep, 30)):
+                file.write_bytes(b"x" * count)
+            (cache / ".encode-example.mp4").write_bytes(b"x" * 4)
+            (root / ".upload-example").write_bytes(b"x" * 3)
+            (cache / ("f"*64 + ".mp4")).symlink_to(keep)
+            usage = library_usage(root, [{"size": 8}, {"size": 5}])
+            self.assertEqual((usage["original_bytes"], usage["rendition_bytes"], usage["temporary_bytes"], usage["total_bytes"]), (13, 60, 7, 80))
+            delete_image(root, source.name)
+            self.assertFalse(source.exists())
+            self.assertFalse(avc.exists())
+            self.assertFalse(hevc.exists())
+            self.assertTrue(keep.exists())
+            self.assertTrue(other.exists())
+            self.assertEqual(library_usage(root, [{"size": 5}])["total_bytes"], 42)
 
     def test_malformed_or_unsafe_uploads_do_not_write(self):
         with tempfile.TemporaryDirectory() as directory:

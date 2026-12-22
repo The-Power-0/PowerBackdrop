@@ -7,11 +7,13 @@ from functools import lru_cache
 from pathlib import Path
 import re
 import secrets
+import shutil
+import stat as stat_module
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .const import MAX_FILE_BYTES, RESOLUTIONS
-from .video import is_video, safe_video, poster, probe
+from .video import is_video, safe_video, poster, probe, PROFILES, rendition_key
 
 IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 DEVICE_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}\Z")
@@ -141,7 +143,17 @@ def upload_image(root: Path, name: str, content: bytes) -> None:
 
 def delete_image(root: Path, name: str) -> None:
     if is_video(name):
-        safe_video(root, name).unlink()
+        source = safe_video(root, name)
+        # Renditions are keyed by source revision, quality and codec. Remove
+        # only files belonging to this exact original, never another video.
+        cache = root / ".powerbackdrop-cache"
+        if cache.is_dir() and not cache.is_symlink():
+            for quality in PROFILES:
+                for codec in ("avc", "hevc"):
+                    file = cache / (rendition_key(source, quality, codec) + ".mp4")
+                    if file.is_file() and not file.is_symlink():
+                        file.unlink(missing_ok=True)
+        source.unlink()
         return
     validate_upload_name(name)
     safe_image(root, name).unlink()
@@ -196,3 +208,35 @@ def _thumbnail_cached(path: Path, modified_ns: int, size: int, preview: bool) ->
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
         raise ValueError("Invalid image") from exc
 
+
+
+def library_usage(root: Path, images: list[dict]) -> dict:
+    """Logical bytes of managed originals, renditions and in-flight writes.
+
+    This is a metadata scan, not a media decode; never traverse symlinks.
+    An encoder/upload may finish during the scan, so totals are snapshots.
+    """
+    originals = sum(item["size"] for item in images)
+    renditions = temporary = 0
+
+    def size(path):
+        try:
+            info = path.lstat()
+            return info.st_size if stat_module.S_ISREG(info.st_mode) else 0
+        except OSError:
+            return 0
+
+    for path in root.glob(".upload-*"):
+        temporary += size(path)
+    cache = root / ".powerbackdrop-cache"
+    if cache.is_dir() and not cache.is_symlink():
+        for path in cache.iterdir():
+            if re.fullmatch(r"[a-f0-9]{64}\.mp4", path.name):
+                renditions += size(path)
+            elif path.name.startswith(".encode-"):
+                temporary += size(path)
+    disk = shutil.disk_usage(root)
+    return {"original_bytes": originals, "rendition_bytes": renditions,
+            "temporary_bytes": temporary, "total_bytes": originals + renditions + temporary,
+            "disk_total_bytes": disk.total, "disk_free_bytes": disk.free,
+            "file_count": len(images)}

@@ -43,6 +43,7 @@ class Runtime:
     delivery: dict[str, dict] = field(default_factory=dict)
     refresh_status: dict[str, dict] = field(default_factory=dict)
     playback: dict[str, dict] = field(default_factory=dict)
+    storage: dict[str, dict] = field(default_factory=dict)
     schedules: ScheduleManager = field(init=False)
     videos: VideoQueue = field(init=False)
 
@@ -306,6 +307,31 @@ class PlaybackView(MediaView):
         return web.Response(status=204)
 
 
+class StorageView(MediaView):
+    """Token-scoped storage snapshot from the plugin, independent of playback."""
+    url = "/api/powerbackdrop/v2/{device_id}/storage"
+    name = "api:powerbackdrop:storage"
+
+    async def post(self, request, device_id):
+        self.entry(request, device_id)
+        if request.content_length is None or not 0 < request.content_length <= 1024:
+            return web.Response(status=400)
+        try:
+            data = json.loads(await request.read())
+            keys = ("cache_bytes", "cache_files", "total_bytes", "free_bytes")
+            result = {key: data[key] for key in keys}
+            if any(type(value) is not int or not 0 <= value <= 2**53 - 1 for value in result.values()):
+                raise ValueError()
+            if (not result["total_bytes"] or result["free_bytes"] > result["total_bytes"]
+                    or result["cache_bytes"] > result["total_bytes"] or result["cache_files"] > 100000):
+                raise ValueError()
+        except (ValueError, TypeError, KeyError):
+            return web.Response(status=400)
+        result["at"] = dt_util.utcnow().isoformat()
+        self.runtime.storage[device_id] = result
+        return web.Response(status=204, headers={"Cache-Control": "no-store"})
+
+
 class QualityView(MediaView):
     url = "/api/powerbackdrop/v2/{device_id}/quality"
     name = "api:powerbackdrop:quality"
@@ -340,6 +366,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     hass.http.register_view(PosterView(runtime))
     hass.http.register_view(QualityView(runtime))
     hass.http.register_view(PlaybackView(runtime))
+    hass.http.register_view(StorageView(runtime))
     await runtime.scan()
     runtime.schedules = ScheduleManager(runtime)
     await runtime.schedules.async_start()
@@ -395,5 +422,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         runtime.delivery.pop(device, None)
         runtime.refresh_status.pop(device, None)
         runtime.playback.pop(device, None)
+        runtime.storage.pop(device, None)
     return True
 

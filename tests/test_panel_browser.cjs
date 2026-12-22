@@ -14,6 +14,8 @@ const model = {images:[{name:"Winter.jpg",size:223410,revision:"1"},{name:"Mount
     "1080p_24":"1080p / 24 FPS",high:"1080p / 30 FPS","1080p_45":"1080p / 45 FPS",ultra:"1080p / 60 FPS",
     "4k_24":"4K / 24 FPS (experimental)",maximum:"4K / 30 FPS (experimental)","4k_45":"4K / 45 FPS (experimental)","4k_60":"4K / 60 FPS (experimental)"},
     sidebar_hidden:false,time_zone:"America/New_York",video_available:true,video_queue:0,transcodes:[],preparations:[]};
+model.library_usage={original_bytes:6000000,rendition_bytes:1000000,temporary_bytes:0,total_bytes:7000000,disk_free_bytes:1073741824,file_count:4};
+model.devices[0].storage={cache_bytes:2000000,cache_files:2,total_bytes:8589934592,free_bytes:4294967296,at:"2026-12-22T12:00:00Z"};
 const calls=[];
 const server=http.createServer((req,res)=>{
   const url=new URL(req.url,"http://localhost");
@@ -65,6 +67,11 @@ async function main(){
     await page.goto("http://127.0.0.1:"+server.address().port);
     await page.getByText("Decoder: HEVC · 4K60 · AFTMA08C15 · verified model profile",{exact:true}).waitFor();
     await page.getByText("Codec choice: HEVC preferred",{exact:true}).waitFor();
+    await page.getByText("6.7 MiB used on Home Assistant",{exact:true}).waitFor();
+    await page.getByText("PowerBackdrop cache: 1.9 MiB · 2 files",{exact:true}).waitFor();
+    assert.equal(await page.getByText("Storage not reported yet",{exact:false}).count(),2);
+    await page.getByRole("button",{name:"Winter.jpg",exact:true}).click();
+    assert.equal(await page.locator("#delete").isDisabled(),true);
     await page.getByRole("button",{name:"Mountain.png",exact:true}).click();
     await page.getByRole("button",{name:"Apply to 3 TVs"}).click();
     await page.getByRole("status").filter({hasText:"Wallpaper and quality saved for 3 TVs"}).waitFor();

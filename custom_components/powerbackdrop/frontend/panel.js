@@ -28,7 +28,7 @@ const el = (tag, text, cls) => {
   if (cls) node.className = cls;
   return node;
 };
-const bytes = n => n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.ceil(n / 1024) + " KB";
+const bytes = n => n >= 1073741824 ? (n / 1073741824).toFixed(2) + " GiB" : n >= 1048576 ? (n / 1048576).toFixed(1) + " MiB" : n >= 1024 ? (n / 1024).toFixed(1) + " KiB" : n + " B";
 const stamp = value => value ? new Date(value).toLocaleString() : "Not yet";
 const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
 const selectionKey = qualities => JSON.stringify(Object.entries(qualities||{}).sort(([a],[b])=>a.localeCompare(b)));
@@ -91,15 +91,17 @@ class PowerBackdropPanel extends HTMLElement {
 
   build() {
     this.shadowRoot.innerHTML = `
-      <link rel="stylesheet" href="/powerbackdrop_assets/panel.css?v=0.6.3b1">
+      <link rel="stylesheet" href="/powerbackdrop_assets/panel.css?v=0.6.4b1">
       <header><ha-menu-button></ha-menu-button><ha-icon icon="mdi:wallpaper"></ha-icon><h1>PowerBackdrop</h1><span class="spacer"></span><button id="addDashboard">Add to dashboard</button><button id="sidebarToggle" hidden>Hide sidebar entry</button><button id="rescan">Rescan</button></header>
       <main>
         <div class="layout">
           <section class="card">
             <h2>Wallpaper library</h2>
+            <div id="libraryUsage" class="storage-summary" aria-live="polite"></div>
             <div id="drop" class="drop"><button class="primary" id="upload">Upload wallpapers</button><span>Drop pictures, videos or GIFs here</span><span class="subtle">32 MiB per image · 256 MiB / 120 sec per video</span><span id="engine" class="subtle"></span></div>
             <input id="files" type="file" accept=".jpg,.jpeg,.png,.webp,.mp4,.m4v,.mov,.mkv,.webm,.avi,.gif" multiple hidden>
-            <div class="toolbar"><input id="search" type="search" placeholder="Search wallpapers" aria-label="Search wallpapers"><span id="count" class="subtle"></span></div>
+            <div class="toolbar"><input id="search" type="search" placeholder="Search wallpapers" aria-label="Search wallpapers"><span id="count" class="subtle"></span><button id="delete" class="danger" disabled>Delete selected</button></div>
+            <div id="deleteHint" class="subtle" hidden></div>
             <div id="gallery" class="gallery" aria-label="Wallpaper gallery"><div class="empty">Loading library…</div></div>
             <div class="pagination" id="pagination"><button id="prev">Previous</button><span id="page" class="subtle"></span><button id="next">Next</button></div>
           </section>
@@ -161,6 +163,7 @@ class PowerBackdropPanel extends HTMLElement {
     drop.ondragover = e => { e.preventDefault(); if (!this.busy) drop.classList.add("over"); };
     drop.ondragleave = () => drop.classList.remove("over");
     drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); if (!this.busy) this.upload([...e.dataTransfer.files]); };
+    this.$("#delete").onclick = () => { if (this.selected) this.removeImage(this.selected); };
     this.$("#search").oninput = () => { this.page = 0; this.renderGallery(); };
     this.$("#prev").onclick = () => { this.page--; this.renderGallery(); };
     this.$("#next").onclick = () => { this.page++; this.renderGallery(); };
@@ -234,6 +237,7 @@ class PowerBackdropPanel extends HTMLElement {
       // Draft qualities are local until Apply, not configuration writes.
       for(const id of this.qualityDraft.keys()) if(!result.devices.some(d=>d.id===id)) this.qualityDraft.delete(id);
       this.$("#engine").textContent = result.video_available === undefined ? "" : result.video_available ? "Video processing ready · "+(result.video_queue||0)+" queued" : "FFmpeg unavailable · image wallpapers still work";
+      this.renderStorage();
       const allowed = new Set(result.devices.map(d=>d.id));
       this.targets = new Set([...this.targets].filter(id=>allowed.has(id)));
       if (!this.initialTargets && allowed.size) { this.targets = allowed; this.initialTargets = true; }
@@ -319,6 +323,22 @@ class PowerBackdropPanel extends HTMLElement {
       })();
     }
   }
+  renderStorage() {
+    const box=this.$("#libraryUsage");
+    const usage=this.model.library_usage;
+    box.replaceChildren();
+    if (!usage) { box.textContent="Library storage information unavailable"; return; }
+    box.append(el("strong",bytes(usage.total_bytes)+" used on Home Assistant"),
+      el("div",bytes(usage.original_bytes)+" originals · "+bytes(usage.rendition_bytes)+" optimized videos"+(usage.temporary_bytes?" · "+bytes(usage.temporary_bytes)+" temporary":""),"subtle"),
+      el("div",bytes(usage.disk_free_bytes)+" free on library filesystem","subtle"));
+  }
+  deleteProtection(name) {
+    if (!name) return "Select a wallpaper to delete.";
+    if (this.model.devices.some(d=>d.wallpaper===name)) return "Assigned to a TV. Apply another wallpaper first.";
+    if (this.model.schedules.some(s=>s.images.includes(name))) return "Used by a schedule. Edit the schedule first.";
+    if ((this.model.transcodes||[]).some(j=>j.wallpaper===name&&["queued","encoding","validating"].includes(j.status))) return "Currently encoding. Wait for encoding to finish.";
+    return "";
+  }
   renderGallery() {
     const gallery=this.$("#gallery");
     this.releaseImages(gallery); gallery.replaceChildren();
@@ -359,8 +379,7 @@ class PowerBackdropPanel extends HTMLElement {
     if(!selected) { container.append(el("div","Select a wallpaper from the gallery.","empty")); return; }
     const meta=el("div",undefined,"preview-meta");
     const title=el("span",selected.name,"filename"); title.title=selected.name;
-    const remove=el("button","Delete","danger"); remove.id="delete"; remove.onclick=()=>this.removeImage(selected.name);
-    meta.append(title,remove); container.append(this.makeImage(selected,true),meta);
+    meta.append(title); container.append(this.makeImage(selected,true),meta);
     if(selected.kind==="video") container.append(el("div",selected.invalid?"Video unavailable":(selected.duration||"?")+" sec · "+(selected.width||"?")+" × "+(selected.height||"?")+" · "+bytes(selected.size)+" · server-generated poster","subtle"));
     this.updateButtons();
   }
@@ -450,6 +469,17 @@ class PowerBackdropPanel extends HTMLElement {
       };
       updateHint();qualityRow.append(qualityHint);
       details.append(title,assigned,outcome,last,adb,qualityRow);
+      const storage=device.storage||{};
+      const storageBox=el("div",undefined,"storage-summary");
+      if(storage.total_bytes>0) {
+        const used=storage.total_bytes-storage.free_bytes;
+        const usageBar=el("progress"); usageBar.max=storage.total_bytes; usageBar.value=used;
+        usageBar.setAttribute("aria-label",device.title+" internal storage used");
+        storageBox.append(el("strong","PowerBackdrop cache: "+bytes(storage.cache_bytes)+" · "+storage.cache_files+" file"+(storage.cache_files===1?"":"s")),
+          el("div",bytes(used)+" used / "+bytes(storage.total_bytes)+" · "+bytes(storage.free_bytes)+" available","subtle"),
+          usageBar,el("div","Last storage report: "+stamp(storage.at),"subtle"));
+      } else storageBox.append(el("div","Storage not reported yet · update plugin and refresh TV","subtle"));
+      details.append(storageBox);
       const decoder=device.decoder_info||{};
       const caps={hevc4k60:"HEVC · 4K60",hevc1080p60:"HEVC · 1080p60",avc:"AVC only"};
       details.append(el("div","Decoder: "+(caps[decoder.capability]||"Not reported · HEVC preferred")+(decoder.model?" · "+decoder.model:"")+(decoder.source==="fire_tv_model"?" · verified model profile":decoder.source==="legacy"?" · legacy client":""),"subtle"));
@@ -496,7 +526,15 @@ class PowerBackdropPanel extends HTMLElement {
     this.$("#apply").textContent=count?"Apply to "+count+" TV"+(count===1?"":"s"):"Apply to selected TVs";
     this.$("#refresh").disabled=this.busy||!count;
     this.$("#clearAssignment").disabled=this.busy||!count;
-    for(const id of ["upload","rescan","addDashboard","newRule","all","none","delete"]) {
+    const remove=this.$("#delete");
+    const protectedReason=this.deleteProtection(this.selected);
+    remove.disabled=this.busy||!!protectedReason;
+    remove.title=protectedReason||"Permanently delete selected wallpaper";
+    remove.textContent=this.selected&&protectedReason?"Delete (protected)":"Delete selected";
+    const hint=this.$("#deleteHint");
+    hint.hidden=!this.selected||!protectedReason;
+    hint.textContent=hint.hidden?"":protectedReason;
+    for(const id of ["upload","rescan","addDashboard","newRule","all","none"]) {
       const node=this.$("#"+id); if(node) node.disabled=this.busy||(id==="newRule"&&(!this.model.images.length||!this.model.devices.length));
     }
   }
@@ -578,7 +616,8 @@ class PowerBackdropPanel extends HTMLElement {
     });
   }
   removeImage(name) {
-    if(!confirm("Permanently delete “"+name+"” from the shared Home Assistant library?")) return;
+    if(this.deleteProtection(name)) { this.notice(this.deleteProtection(name),true); return; }
+    if(!confirm("Permanently delete “"+name+"” and its optimized renditions from the shared Home Assistant library?")) return;
     this.run(async()=>{ await this.change("delete",{name}); this.selected=null; this.notice("Wallpaper deleted."); });
   }
   reportDevices(result, prefix) {
