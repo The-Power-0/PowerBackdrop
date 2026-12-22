@@ -1,7 +1,8 @@
-# PowerBackdrop 0.6.3 Beta
+# PowerBackdrop 0.6.4 Beta
 
-- Prefer one HEVC rendition per known compatible TV, or provision HEVC first for an unreported device. No speculative duplicate AVC encoding.
-- Persist authenticated decoder capability, model and detection source in Home Assistant config entries; show these and the actual delivery choice/reason on every TV card.
-- Keep HEVC at 1080p on 1080p-only HEVC clients rather than selecting 4K AVC. Cap 4K AVC at 30 FPS, including missing/failed HEVC encoder fallback. Invalidate old playback-fallback assignments once.
-- Pair with PowerBackdrop Plugin 0.6.1 Beta and PowerLauncher 0.9.7 Beta or later. Refresh each TV once after upgrading so its new capability is recorded.
-- Existing cached renditions, lossless HEVC remuxing, assignments and preview/apply behavior are retained. Unreported or legacy devices may need another rendition on retrieval. Actual Fire TV playback still needs verification.
+- Show total library usage, original files, optimized renditions, temporary files and server filesystem free space.
+- Unused media can be permanently deleted directly from the library; active assignments, schedules and encoding jobs remain protected.
+- Delete current-revision optimized renditions with their source and invalidate obsolete preparation records.
+- Show last-reported PowerBackdrop cache bytes/file count and total/available internal storage per TV, using authenticated PowerBackdrop Plugin 0.6.2 Beta reports; older plugins remain compatible.
+- No changes to existing assignments, quality profiles, dashboard placement or scheduled rotations.
+- Upgrade both components and refresh TVs for storage reporting. Physical Fire TV verification is still required.

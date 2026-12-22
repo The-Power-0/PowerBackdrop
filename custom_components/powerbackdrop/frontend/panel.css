@@ -117,3 +117,6 @@ progress { width:100%; height:10px; accent-color:var(--accent); border:0; border
 progress::-webkit-progress-bar { background:var(--line); border-radius:8px; }
 progress::-webkit-progress-value { background:linear-gradient(90deg,var(--accent),var(--violet)); border-radius:8px; }
 .encoding-metrics { display:flex; flex-wrap:wrap; justify-content:space-between; gap:5px 12px; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
+
+.storage-summary { display: grid; gap: 4px; padding: 10px; margin: 6px 0; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
+.storage-summary progress { width: 100%; height: 8px; }

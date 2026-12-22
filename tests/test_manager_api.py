@@ -74,7 +74,7 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
             states=SimpleNamespace(get=lambda _:None), config=SimpleNamespace(time_zone="America/New_York"),
             config_entries=SimpleNamespace(async_entries=lambda _: [self.entry], async_update_entry=Mock(side_effect=lambda entry, data:setattr(entry,"data",data))))
         self.runtime = SimpleNamespace(hass=hass, root=self.root, entries={"game":self.entry},
-            lock=asyncio.Lock(), delivery={}, refresh_status={}, schedules=SimpleNamespace(rules=[]),
+            lock=asyncio.Lock(), delivery={}, refresh_status={}, storage={}, schedules=SimpleNamespace(rules=[]),
             videos=SimpleNamespace(jobs={}), request_refresh=AsyncMock(return_value=[]),
             can_refresh=lambda _:True, scan_locked=AsyncMock(), apply_locked=AsyncMock(return_value=[]),
             get_targets=lambda ids:[self.entry] if ids == ["game"] else (_ for _ in ()).throw(HAError("Unknown TV")))
@@ -85,9 +85,9 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
             async_register_static_paths=AsyncMock(), register_view=Mock())))
         await async_register_manager(runtime)
         components.frontend.add_extra_js_url.assert_called_once_with(
-            runtime.hass, "/powerbackdrop_assets/panel.js?v=0.6.3b1")
+            runtime.hass, "/powerbackdrop_assets/panel.js?v=0.6.4b1")
         args = components.frontend.async_register_built_in_panel.call_args.kwargs
-        self.assertEqual(args["config"]["_panel_custom"]["module_url"], "/powerbackdrop_assets/panel.js?v=0.6.3b1")
+        self.assertEqual(args["config"]["_panel_custom"]["module_url"], "/powerbackdrop_assets/panel.js?v=0.6.4b1")
         self.assertTrue(args["require_admin"])
         self.assertEqual(runtime.hass.http.register_view.call_count, 3)
 
@@ -131,6 +131,22 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('"token"',response.text)
         self.assertEqual(json.loads(response.text)["devices"][0]["id"],"game")
         self.assertEqual(response.headers["Cache-Control"],"no-store")
+
+    async def test_library_and_device_storage_in_admin_model(self):
+        (self.root / "Free.png").write_bytes(b"abc")
+        self.runtime.storage["game"]={"cache_bytes":1234,"cache_files":2,
+            "total_bytes":100000,"free_bytes":50000,"at":"2026-12-22T12:00:00Z"}
+        model=json.loads((await ManagerView(self.runtime).get(request(self.admin))).text)
+        self.assertEqual(model["library_usage"]["original_bytes"],3)
+        self.assertEqual(model["library_usage"]["total_bytes"],3)
+        self.assertEqual(model["devices"][0]["storage"]["cache_bytes"],1234)
+        self.runtime.videos.records={"key":{"wallpaper":"Free.png"}}
+        self.runtime.videos.preparations={"batch":{"wallpaper":"Free.png"}}
+        result=await ManagerView(self.runtime).post(request(self.admin,b'{"action":"delete","name":"Free.png"}'))
+        self.assertEqual(result.status,200)
+        self.assertFalse((self.root / "Free.png").exists())
+        self.assertEqual(self.runtime.videos.records,{})
+        self.assertEqual(self.runtime.videos.preparations,{})
 
     async def test_apply_requires_explicit_targets_and_valid_refresh(self):
         view=ManagerView(self.runtime)

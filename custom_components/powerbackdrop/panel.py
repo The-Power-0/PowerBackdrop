@@ -12,14 +12,14 @@ from homeassistant.helpers.storage import Store
 
 from .const import CONF_DEVICE_ID, CONF_RESOLUTION, CONF_WALLPAPER, CONF_ADB_ENTITY, MAX_FILE_BYTES, NONE, REFRESH_SIGNAL
 from .launcher import LAUNCHERS
-from .library import upload_image, delete_image, image_metadata, thumbnail_jpeg
+from .library import upload_image, delete_image, image_metadata, thumbnail_jpeg, library_usage
 from .video import (is_video, probe, safe_video, poster, MAX_VIDEO_BYTES, CONF_QUALITY,
                     QUALITY_OPTIONS, QUALITY_LABELS, effective_quality, tool_available, decoder_info)
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 BASE = "/api/powerbackdrop/manage"
 FRONTEND = "/powerbackdrop_assets"
-MODULE_URL = f"{FRONTEND}/panel.js?v=0.6.3b1"
+MODULE_URL = f"{FRONTEND}/panel.js?v=0.6.4b1"
 NO_STORE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 
 
@@ -124,6 +124,7 @@ class ManagerView(AdminView):
             # Frequent dashboard polling must not scan/probe the media library.
             return self.result(self.encoding_state())
         images = await runtime.hass.async_add_executor_job(image_metadata, runtime.root)
+        usage = await runtime.hass.async_add_executor_job(library_usage, runtime.root, images)
         devices = []
         for id_, entry in runtime.entries.items():
             adb_entity = entry.data.get(CONF_ADB_ENTITY)
@@ -137,9 +138,10 @@ class ManagerView(AdminView):
                 "decoder_info": decoder_info(entry),
                 "delivery": runtime.delivery.get(id_, {}), "refresh": runtime.refresh_status.get(id_, {}),
                 "playback": getattr(runtime, "playback", {}).get(id_, {}),
+                "storage": getattr(runtime, "storage", {}).get(id_, {}),
             })
         return self.result({
-            "images": images, "devices": devices, "schedules": runtime.schedules.rules,
+            "images": images, "library_usage": usage, "devices": devices, "schedules": runtime.schedules.rules,
             "time_zone": runtime.hass.config.time_zone,
             "sidebar_hidden": self.sidebar.hidden if self.sidebar else False,
             "quality_options": QUALITY_LABELS,
@@ -221,6 +223,14 @@ class ManagerView(AdminView):
                            for key, record in getattr(runtime.videos, "records", {}).items()):
                         raise ValueError("This wallpaper is being transcoded; wait for encoding to finish")
                     await runtime.hass.async_add_executor_job(delete_image, runtime.root, name)
+                    # Do not show obsolete ready preparations for deleted media.
+                    for key, batch in list(getattr(runtime.videos, "preparations", {}).items()):
+                        if batch.get("wallpaper") == name:
+                            runtime.videos.preparations.pop(key, None)
+                    for key, record in list(getattr(runtime.videos, "records", {}).items()):
+                        if record.get("wallpaper") == name:
+                            runtime.videos.records.pop(key, None)
+                            getattr(runtime.videos, "errors", {}).pop(key, None)
                     await runtime.scan_locked()
                     return self.result({"ok": True})
                 if action == "schedule_save":

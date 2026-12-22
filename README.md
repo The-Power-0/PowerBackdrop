@@ -3,7 +3,7 @@
 
 [![Validate](https://github.com/The-Power-0/PowerBackdrop/actions/workflows/validate.yml/badge.svg)](https://github.com/The-Power-0/PowerBackdrop/actions/workflows/validate.yml)
 
-**0.6.3 Beta** · Independent Home Assistant custom integration for centralized wallpapers with [PowerBackdrop-Plugin](https://github.com/The-Power-0/PowerBackdrop-Plugin), a native PowerLauncher and Arc Launcher wallpaper provider.
+**0.6.4 Beta** · Independent Home Assistant custom integration for centralized wallpapers with [PowerBackdrop-Plugin](https://github.com/The-Power-0/PowerBackdrop-Plugin), a native PowerLauncher and Arc Launcher wallpaper provider.
 
 ## Features
 
@@ -28,7 +28,7 @@ If using a version of HA or HACS with prerelease filtering, enable beta/prerelea
 
 ## Use PowerBackdrop inside an existing dashboard
 
-PowerBackdrop can also run as a full-width tab on any existing editable Home Assistant dashboard. After upgrading to v0.6.3b1, restart HA and refresh your browser/app.
+PowerBackdrop can also run as a full-width tab on any existing editable Home Assistant dashboard. After upgrading to v0.6.4b1, restart HA and refresh your browser/app.
 
 1. Open the PowerBackdrop sidebar panel.
 2. Click **Add to dashboard** and choose an existing storage dashboard.
@@ -51,15 +51,21 @@ The placement wizard does not convert generated dashboards, edit YAML dashboards
 
 ## Manage wallpapers
 
-After installing or updating to **0.6.3 Beta**, restart Home Assistant and refresh the browser/app. Open **PowerBackdrop** in the sidebar (administrators only).
+After installing or updating to **0.6.4 Beta**, restart Home Assistant and refresh the browser/app. Open **PowerBackdrop** in the sidebar (administrators only).
 
 1. **Upload media**: select JPEG, PNG, WebP, MP4, M4V, MOV, MKV, WebM, AVI or GIF files, or drag and drop them. Each original is stored once on the HA server, and thumbnails are generated on demand. Each TV receives only its selected rendition.
 2. Select an image in the gallery, choose one or more TVs, then press **Apply**. Immediate refresh defaults to PowerLauncher and requires the configured Android Debug Bridge media player. Auto detection and an experimental Arc command are available.
 3. Review the TV cards for saved assignments, the last successful plugin retrieval and the most recent ADB refresh result. These are delivery indicators, not confirmation of what is visible on screen.
-4. **Clear assignment** removes the saved preference; the TV may retain its last cached wallpaper. Delete unused images from the gallery. Assigned images and schedule members are protected against deletion.
+4. **Clear assignment** removes the saved preference; the TV may retain its last cached wallpaper. Select an unused wallpaper and choose **Delete selected** in the library. Assigned wallpapers, schedule members and actively encoding videos are protected against deletion. Deleting a video removes its current-revision optimized renditions as well.
 5. Create daily or interval schedules under **Schedules & rotations**. Add one or more images in order, select TVs, and optionally enter annual season start/end dates (MM-DD, including ranges that cross New Year). Schedules run in Home Assistant's local timezone; only one enabled schedule can target a TV during overlapping seasons. Daily schedules catch up once on the same day; interval rotations resume without replaying missed changes. Edits reset the playlist and run history. Scheduled assignments persist and are retrieved the next time a TV connects.
 
 The integration keeps the same shared folder as previous versions: `/media/powerbackdrop` (if HA has a local media directory) or `/config/powerbackdrop/wallpapers`. Still images are limited to 32 MiB and 40 million source pixels. Video inputs are limited to 256 MiB, 120 seconds, 4096 pixels per dimension and 16 million source pixels. Animated GIF is processed as video; animated WebP is not supported. Uploads validate actual media and never overwrite existing originals. Files added externally can be picked up with **Rescan**. No configuration.yaml panel entry or dashboard resource is needed.
+
+### Storage management
+
+The library displays the combined logical sizes of original wallpapers, optimized video renditions and temporary upload/encoding files, plus available space on the library filesystem. Deleting an unused file frees its original and any matching current-revision rendition files; older orphaned revisions remain subject to the existing bounded server cache policy.
+
+With PowerBackdrop Plugin 0.6.2 Beta or newer, each TV card shows its PowerBackdrop media cache size and file count, internal filesystem used/available space, and the timestamp of the last storage report. Refresh a TV to collect a fresh report; offline or older devices may show no report. Reports are in-memory snapshots, not live ADB queries. The plugin keeps only the current validated optimized image, or video plus poster, and removes obsolete managed files after a successful switch. Failed downloads and pending encodes retain the last usable wallpaper. Clearing an HA assignment alone does not remove a TV's last cached wallpaper.
 
 Each TV retains its Wallpaper select entity and its existing device ID, token, resolution and wallpaper selection. Install [PowerBackdrop-Plugin 0.5.0 Beta](https://github.com/The-Power-0/PowerBackdrop-Plugin/releases/tag/v0.5.0-beta) and select PowerBackdrop in [PowerLauncher](https://github.com/The-Power-0/PowerLauncher/releases) (or Arc Launcher). Switching the select entity requests refresh automatically when ADB is configured. Existing automation service default behavior is unchanged unless `refresh: true` is specified.
 
@@ -102,7 +108,7 @@ data:
 
 The refresh action does not confirm the wallpaper is visible. Auto targets PowerLauncher if installed and otherwise sends the proposed Arc command. To apply and request a refresh in one action, set `refresh: true` in `powerbackdrop.apply_wallpaper`; optionally set `launcher: powerlauncher` or `launcher: arc` explicitly. A refresh failure does not roll back a successfully saved wallpaper selection. Stock Arc 1.3.0 polls approximately every 30 minutes; the proposed on-demand command is tracked in [Arc Launcher issue #139](https://github.com/meddouribadis/arclauncher/issues/139). Changing a selection in HA does not itself launch Arc or interrupt playback.
 
-## Video wallpapers — 0.6.3 Beta
+## Video wallpapers — 0.6.4 Beta
 
 Install [PowerLauncher 0.9.7 Beta](https://github.com/The-Power-0/PowerLauncher/releases/tag/v0.9.7-beta) and [PowerBackdrop Plugin 0.6.1 Beta](https://github.com/The-Power-0/PowerBackdrop-Plugin/releases/tag/v0.6.1-beta) for the optimized engine. Earlier video-capable launchers retain AVC delivery; older launchers receive a static poster. JPEG wallpapers work without FFmpeg.
 

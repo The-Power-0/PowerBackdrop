@@ -57,13 +57,13 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - name: Publish validated 0.6.3 beta
+      - name: Publish validated 0.6.4 beta
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           version=$(python -c 'import json; print(json.load(open("custom_components/powerbackdrop/manifest.json"))["version"])')
-          if [ "$version" != "0.6.3b1" ]; then exit 0; fi
-          if gh release view v0.6.3b1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 0; fi
-          gh release create v0.6.3b1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "PowerBackdrop 0.6.3 Beta" --notes-file RELEASE_NOTES.md
+          if [ "$version" != "0.6.4b1" ]; then exit 0; fi
+          if gh release view v0.6.4b1 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then exit 0; fi
+          gh release create v0.6.4b1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "PowerBackdrop 0.6.4 Beta" --notes-file RELEASE_NOTES.md
 

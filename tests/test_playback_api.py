@@ -44,7 +44,7 @@ class PlaybackApi(unittest.IsolatedAsyncioTestCase):
         self.source=path/"video.mp4"
         self.source.write_bytes(b"test")
         self.entry=stub(data={"device_id":"tv","token":"secret-secret-secret-secret-secret","wallpaper":"video.mp4","resolution":"4K","video_quality":"4k_60"})
-        self.runtime=stub(root=path,entries={"tv":self.entry},delivery={},playback={},
+        self.runtime=stub(root=path,entries={"tv":self.entry},delivery={},playback={},storage={},
             hass=stub(async_add_executor_job=lambda fn,*args:asyncio.to_thread(fn,*args)),
             videos=stub(request=AsyncMock(return_value=(self.source,"ready"))))
         self.view=api.MediaView(self.runtime)
@@ -98,3 +98,24 @@ class PlaybackApi(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await view.post(request("secret-secret-secret-secret-secret",{**data,"revision":"b"*64}),"tv")).status,409)
         self.assertEqual((await view.post(request("secret-secret-secret-secret-secret",{**data,"fps":999}),"tv")).status,400)
         self.assertEqual((await view.post(request("secret-secret-secret-secret-secret",data,2049),"tv")).status,400)
+
+
+    async def test_storage_report_authenticated_and_bounded(self):
+        view=api.StorageView(self.runtime)
+        good={"cache_bytes":20,"cache_files":2,"total_bytes":1000,"free_bytes":500}
+        self.runtime.entries["other"]=stub(data={"token":"other-secret-token-123456789012345"})
+        def request(data, token=None, length=None):
+            raw=json.dumps(data).encode()
+            return stub(headers={"X-PowerBackdrop-Token":token or self.entry.data["token"]},
+                        content_length=len(raw) if length is None else length,read=AsyncMock(return_value=raw))
+        with self.assertRaises(web.HTTPUnauthorized):
+            await view.post(request(good),"other")
+        result=await view.post(request(good),"tv")
+        self.assertEqual(result.status,204)
+        self.assertEqual(self.runtime.storage["tv"]["cache_bytes"],20)
+        self.assertIn("at",self.runtime.storage["tv"])
+        for invalid in ({**good,"free_bytes":1001},{**good,"cache_bytes":-1},
+                        {**good,"cache_files":True},{**good,"total_bytes":0},[],{}):
+            self.assertEqual((await view.post(request(invalid),"tv")).status,400)
+        self.assertEqual((await view.post(request(good,length=1025),"tv")).status,400)
+        self.assertEqual(self.runtime.storage["tv"]["cache_bytes"],20)
